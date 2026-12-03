@@ -144,6 +144,40 @@ export const SpreePaymentSchema = z
 
 export type SpreePayment = z.infer<typeof SpreePaymentSchema>;
 
+export const SpreeLineItemSchema = z
+  .object({
+    id: z.string().min(1),
+    variant_id: z.string().min(1).optional(),
+    quantity: z.number(),
+    currency: z.string().min(3),
+    name: z.string(),
+    slug: z.string().optional(),
+    options_text: z.string().optional(),
+    price: z.union([z.string(), z.number()]),
+    total: z.union([z.string(), z.number()]),
+  })
+  .passthrough();
+
+export type SpreeLineItem = z.infer<typeof SpreeLineItemSchema>;
+
+export const SpreeFulfillmentSchema = z
+  .object({
+    id: z.string().min(1),
+    number: z.string().min(1),
+    status: z.string().min(1),
+    fulfillment_type: z.string().optional(),
+    tracking: z.string().nullable().optional(),
+    tracking_url: z.string().nullable().optional(),
+    fulfilled_at: z.string().nullable().optional(),
+    delivered_at: z.string().nullable().optional(),
+    total: z.union([z.string(), z.number()]).optional(),
+    created_at: z.string().optional(),
+    updated_at: z.string().optional(),
+  })
+  .passthrough();
+
+export type SpreeFulfillment = z.infer<typeof SpreeFulfillmentSchema>;
+
 export const SpreeOrderSchema = z
   .object({
     id: z.string().min(1),
@@ -153,15 +187,18 @@ export const SpreeOrderSchema = z
     fulfillment_status: z.string().nullable().optional(),
     currency: z.string().min(3),
     total: z.union([z.string(), z.number()]),
+    total_quantity: z.number().optional(),
     payment_total: z.union([z.string(), z.number()]).optional(),
     amount_due: z.union([z.string(), z.number()]).optional(),
     amount_left_to_pay: z.union([z.string(), z.number()]).optional(),
     completed_at: z.string().nullable().optional(),
     canceled_at: z.string().nullable().optional(),
-    cancel_note: z.string().nullable().optional(),
+    cancel_reason_name: z.string().nullable().optional(),
     created_at: z.string(),
     updated_at: z.string().optional(),
     payments: z.array(SpreePaymentSchema).optional(),
+    items: z.array(SpreeLineItemSchema).optional(),
+    fulfillments: z.array(SpreeFulfillmentSchema).optional(),
   })
   .passthrough();
 
@@ -196,3 +233,10 @@ export const SpreePaymentListResponseSchema = z.object({
 });
 
 export type SpreePaymentListResponse = z.infer<typeof SpreePaymentListResponseSchema>;
+
+export const SpreeFulfillmentListResponseSchema = z.object({
+  data: z.array(SpreeFulfillmentSchema),
+  meta: SpreeCollectionMetaSchema.optional(),
+});
+
+export type SpreeFulfillmentListResponse = z.infer<typeof SpreeFulfillmentListResponseSchema>;

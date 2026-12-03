@@ -15,6 +15,7 @@ import {
   Skeleton,
 } from '@spree/dashboard-ui'
 import { useState } from 'react'
+import { OrderIntelligenceResults } from '../components/intent-os/order-intelligence-results'
 import {
   formatIntentOsError,
   type IntentOSResponse,
@@ -30,7 +31,9 @@ export const INTENT_EXAMPLE_PROMPTS = [
   'Compare the three best-selling products this month.',
   'Investigate order R1072.',
   'Find orders with failed or retried payments this month.',
-  'Summarize payment outcomes this month.',
+  'Show me order R1072.',
+  'Find orders placed this month that are still unfulfilled.',
+  "Summarize this month's order activity.",
 ] as const
 
 export interface IntentOsViewProps {
@@ -77,7 +80,7 @@ export function IntentOsView({
       header={
         <PageHeader
           title="IntentOS"
-          subtitle="Ask product performance or payment investigation questions in natural language."
+          subtitle="Ask natural-language questions about product performance, payment outcomes and failures, or orders and fulfillment."
         />
       }
       main={
@@ -86,7 +89,7 @@ export function IntentOsView({
             <CardHeader>
               <CardTitle>Ask IntentOS</CardTitle>
               <CardDescription>
-                Enter a product performance or payment investigation question. Results are computed deterministically from Spree data.
+                Enter a question about product performance, payment outcomes and failures, or orders and fulfillment. Results are computed deterministically from Spree data.
               </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-3">
@@ -154,7 +157,7 @@ export function IntentOsView({
               <CardHeader>
                 <CardTitle>Ready for your question</CardTitle>
                 <CardDescription>
-                  Enter a product performance or payment investigation question above to view verified Spree insights.
+                  Enter a question above about product performance, payment outcomes and failures, or orders and fulfillment to view verified Spree insights.
                 </CardDescription>
               </CardHeader>
             </Card>
@@ -301,6 +304,10 @@ export function IntentOsView({
               expandedOrders={expandedOrders}
               onToggleOrder={onToggleOrder}
             />
+          ) : null}
+
+          {!isPending && data && data.intent === 'investigate_orders' ? (
+            <OrderIntelligenceResults data={data} />
           ) : null}
         </div>
       }

@@ -1,4 +1,4 @@
-import { IntentAction } from './schemas/investigate-payments.schema.js';
+import { IntentAction } from './schemas/intent-action.js';
 
 export interface IntentInterpreter {
   interpret(prompt: string): IntentAction;

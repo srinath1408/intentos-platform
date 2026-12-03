@@ -1,5 +1,7 @@
 import { SpreeApiError } from '../config/env.js';
 import {
+  SpreeFulfillmentListResponse,
+  SpreeFulfillmentListResponseSchema,
   SpreeOrder,
   SpreeOrderListResponse,
   SpreeOrderListResponseSchema,
@@ -161,6 +163,28 @@ export class SpreeClient {
     const parsed = SpreePaymentListResponseSchema.safeParse(data);
     if (!parsed.success) {
       throw new SpreeApiError(502, 'Invalid payments payload returned by Spree Admin API', {
+        issues: parsed.error.issues,
+      });
+    }
+    return parsed.data;
+  }
+
+  async listOrderFulfillments(
+    auth: SpreeRequestAuth,
+    orderId: string,
+    params: ListOrderPaymentsParams = {}
+  ): Promise<SpreeFulfillmentListResponse> {
+    const query = this.buildQueryString({
+      page: params.page,
+      limit: params.limit,
+      expand: params.expand,
+    });
+    const basePath = `/api/v3/admin/orders/${encodeURIComponent(orderId.trim())}/fulfillments`;
+    const path = query ? `${basePath}?${query}` : basePath;
+    const data = await this.requestJson('GET', path, undefined, auth);
+    const parsed = SpreeFulfillmentListResponseSchema.safeParse(data);
+    if (!parsed.success) {
+      throw new SpreeApiError(502, 'Invalid fulfillments payload returned by Spree Admin API', {
         issues: parsed.error.issues,
       });
     }

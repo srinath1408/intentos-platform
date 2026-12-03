@@ -2,6 +2,7 @@ import express, { Express } from 'express';
 import { SpreeClient } from './clients/spree-client.js';
 import { AppConfig } from './config/env.js';
 import { CompareTopProductsExecutor } from './executors/compare-top-products.executor.js';
+import { OrderInvestigationExecutor } from './executors/order-investigation.executor.js';
 import { PaymentInvestigationExecutor } from './executors/payment-investigation.executor.js';
 import { IntentParser } from './intents/intent-parser.js';
 import { requireServiceAuth } from './middleware/auth.js';
@@ -36,7 +37,8 @@ export function createApp({ config, spreeClient }: AppDependencies): Express {
   const parser = new IntentParser();
   const productExecutor = new CompareTopProductsExecutor(client);
   const paymentExecutor = new PaymentInvestigationExecutor(client);
-  const service = new IntentOsService(parser, productExecutor, paymentExecutor);
+  const orderExecutor = new OrderInvestigationExecutor(client);
+  const service = new IntentOsService(parser, productExecutor, paymentExecutor, orderExecutor);
 
   app.use('/api/intent-os', requireServiceAuth(config.INTENTOS_API_TOKEN), createIntentOsRouter(service));
 

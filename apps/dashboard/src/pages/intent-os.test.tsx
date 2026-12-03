@@ -7,6 +7,7 @@ import {
   DEFAULT_INTENT_PROMPT,
   executeIntentOsQuery,
   formatIntentOsError,
+  type OrderIntelligenceResponse,
   type PaymentInvestigationResponse,
   type ProductIntelligenceResponse,
   validateIntentPrompt,
@@ -94,13 +95,14 @@ describe('IntentOS Dashboard Integration', () => {
     )
 
     expect(emptyHtml).toContain('IntentOS')
+    expect(emptyHtml).toContain('product performance, payment outcomes and failures, or orders and fulfillment')
     expect(emptyHtml).toContain('Ready for your question')
     expect(emptyHtml).toContain('value=""')
     expect(emptyHtml).toContain(`placeholder="${INTENT_PROMPT_PLACEHOLDER}"`)
     expect(emptyHtml).toContain('disabled=""')
     expect(emptyHtml).not.toContain('Top Ranked Products')
     for (const example of INTENT_EXAMPLE_PROMPTS) {
-      expect(emptyHtml).toContain(example)
+      expect(emptyHtml).toContain(example.replace(/'/g, '&#x27;'))
     }
 
     const validHtml = renderToStaticMarkup(
@@ -221,6 +223,154 @@ describe('IntentOS Dashboard Integration', () => {
     expect(html).toContain('R1072')
     expect(html).toContain('Recovered payment')
     expect(html).not.toContain('Top Ranked Products')
+    expect(html).not.toContain('Order Intelligence Notes')
+  })
+
+  it('renders investigate_orders lookup, filter/empty, summary, and truncation/mixed-currency warnings in isolation', () => {
+    const orderLookup: OrderIntelligenceResponse = {
+      intent: 'investigate_orders',
+      mode: 'order_lookup',
+      period: null,
+      currency: 'INR',
+      currencies_present: ['INR'],
+      coverage: {
+        truncated: false,
+        orders_scanned: 1,
+        maximum_orders: 1,
+        total_matching_orders: 1,
+        coverage_warning: null,
+      },
+      summary: {
+        orders_evaluated: 1,
+        counts_by_status: { placed: 1 },
+        counts_by_fulfillment_status: { delivered: 1 },
+        canceled_count: 0,
+        unfulfilled_count: 0,
+        delivered_count: 1,
+        multi_shipment_count: 0,
+        totals_by_currency: [{ currency: 'INR', order_count: 1, total_amount: 5534 }],
+      },
+      orders: [
+        {
+          order_number: 'R1072',
+          order_status: 'placed',
+          payment_status: 'paid',
+          fulfillment_status: 'delivered',
+          currency: 'INR',
+          total: 5534,
+          total_quantity: 1,
+          created_at: '2026-12-01T10:00:00Z',
+          completed_at: '2026-12-01T10:01:00Z',
+          canceled_at: null,
+          cancel_reason_name: null,
+          items: [
+            { name: 'Espresso Machine', quantity: 1, unit_price: 5534, total: 5534, currency: 'INR' },
+          ],
+          fulfillments: [
+            {
+              number: 'F1001',
+              status: 'delivered',
+              fulfillment_type: 'shipping',
+              fulfilled_at: '2026-12-01T12:00:00Z',
+              delivered_at: '2026-12-02T14:00:00Z',
+              tracking: 'TRK-999',
+              tracking_url: 'https://track.example.com/TRK-999',
+            },
+          ],
+        },
+      ],
+      explanation: ['Inspected order R1072.'],
+      limitations: ['Customer PII excluded.'],
+      authorization_context: { spree_auth_mode: 'user_jwt', per_user_rbac_propagated: true },
+    }
+
+    const lookupHtml = renderToStaticMarkup(
+      <IntentOsView prompt="Show me order R1072." isPending={false} errorMessage={null} data={orderLookup} />
+    )
+    expect(lookupHtml).toContain('Order Details')
+    expect(lookupHtml).toContain('R1072')
+    expect(lookupHtml).toContain('Espresso Machine')
+    expect(lookupHtml).toContain('F1001')
+    expect(lookupHtml).toContain('TRK-999')
+    expect(lookupHtml).not.toContain('Top Ranked Products')
+    expect(lookupHtml).not.toContain('Recovered Payments')
+
+    const emptyFilterHtml = renderToStaticMarkup(
+      <IntentOsView
+        prompt="Show orders with multiple shipments."
+        isPending={false}
+        errorMessage={null}
+        data={{
+          ...orderLookup,
+          mode: 'filter_orders',
+          filter: 'multi_shipment',
+          period: { preset: 'month_to_date', start: '2026-12-01T00:00:00Z', end: '2026-12-03T23:59:59Z', timezone: 'UTC' },
+          coverage: {
+            truncated: true,
+            orders_scanned: 250,
+            maximum_orders: 250,
+            total_matching_orders: 310,
+            coverage_warning: 'Results truncated: scanned 250 of 310 matching orders (maximum scan cap: 250).',
+          },
+          currency: 'MIXED',
+          currencies_present: ['INR', 'USD'],
+          orders: [],
+        }}
+      />
+    )
+    expect(emptyFilterHtml).toContain('Partial order coverage')
+    expect(emptyFilterHtml).toContain('Multiple currencies detected')
+    expect(emptyFilterHtml).toContain('No matching orders were found for this filter and period.')
+
+    const summaryHtml = renderToStaticMarkup(
+      <IntentOsView
+        prompt="Summarize this month's order activity."
+        isPending={false}
+        errorMessage={null}
+        data={{
+          ...orderLookup,
+          mode: 'order_summary',
+          period: { preset: 'month_to_date', start: '2026-12-01T00:00:00Z', end: '2026-12-03T23:59:59Z', timezone: 'UTC' },
+          orders: [],
+        }}
+      />
+    )
+    expect(summaryHtml).toContain('Order Activity Summary')
+    expect(summaryHtml).toContain('By Order Status')
+    expect(summaryHtml).toContain('By Fulfillment Status')
+
+    const awaitingHtml = renderToStaticMarkup(
+      <IntentOsView
+        prompt="How many orders are awaiting shipment?"
+        isPending={false}
+        errorMessage={null}
+        data={{
+          ...orderLookup,
+          mode: 'filter_orders',
+          filter: 'awaiting_shipment',
+          period: { preset: 'month_to_date', start: '2026-12-01T00:00:00Z', end: '2026-12-03T23:59:59Z', timezone: 'UTC' },
+          summary: {
+            orders_evaluated: 16,
+            counts_by_status: { placed: 16 },
+            counts_by_fulfillment_status: { unfulfilled: 8, fulfilled: 8 },
+            canceled_count: 0,
+            unfulfilled_count: 8,
+            delivered_count: 0,
+            multi_shipment_count: 0,
+            totals_by_currency: [{ currency: 'INR', order_count: 16, total_amount: 144624 }],
+          },
+          orders: [],
+        }}
+      />
+    )
+    expect(awaitingHtml).toContain('Orders Evaluated')
+    expect(awaitingHtml).toContain('Unfulfilled')
+    expect(awaitingHtml).toContain('Fulfilled')
+    expect(awaitingHtml).toContain('Delivered')
+    expect(awaitingHtml).toContain('Canceled')
+    expect(awaitingHtml).toContain('Multi-Shipment')
+    expect(awaitingHtml).toContain('>16<')
+    expect(awaitingHtml).toContain('>8<')
   })
 
   it('renders sanitized API error states without exposing credentials', () => {

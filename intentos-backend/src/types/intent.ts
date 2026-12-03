@@ -146,4 +146,79 @@ export interface PaymentInvestigationResponse {
   };
 }
 
-export type IntentOSResponse = ProductIntelligenceResponse | PaymentInvestigationResponse;
+export interface SanitizedOrderLineItem {
+  name: string;
+  quantity: number;
+  unit_price: number;
+  total: number;
+  currency: string;
+}
+
+export interface SanitizedOrderFulfillment {
+  number: string;
+  status: string;
+  fulfillment_type: string | null;
+  fulfilled_at: string | null;
+  delivered_at: string | null;
+  tracking: string | null;
+  tracking_url: string | null;
+}
+
+export interface SanitizedOrderDetail {
+  order_number: string;
+  order_status: string;
+  payment_status: string | null;
+  fulfillment_status: string | null;
+  currency: string;
+  total: number;
+  total_quantity: number;
+  created_at: string;
+  completed_at: string | null;
+  canceled_at: string | null;
+  cancel_reason_name: string | null;
+  items: SanitizedOrderLineItem[];
+  fulfillments: SanitizedOrderFulfillment[];
+}
+
+export interface OrderCurrencyTotal {
+  currency: string;
+  order_count: number;
+  total_amount: number;
+}
+
+export interface OrderIntelligenceResponse {
+  intent: 'investigate_orders';
+  mode: 'order_lookup' | 'filter_orders' | 'order_summary';
+  filter?: 'unfulfilled' | 'awaiting_shipment' | 'canceled' | 'multi_shipment';
+  period: {
+    preset: string;
+    start: string;
+    end: string;
+    timezone: string;
+  } | null;
+  currency: string;
+  currencies_present: string[];
+  coverage: PaymentInvestigationCoverage;
+  summary: {
+    orders_evaluated: number;
+    counts_by_status: Record<string, number>;
+    counts_by_fulfillment_status: Record<string, number>;
+    canceled_count: number;
+    unfulfilled_count: number;
+    delivered_count: number;
+    multi_shipment_count: number;
+    totals_by_currency: OrderCurrencyTotal[];
+  };
+  orders: SanitizedOrderDetail[];
+  explanation: string[];
+  limitations: string[];
+  authorization_context: {
+    spree_auth_mode: 'user_jwt' | 'service_api_key' | 'admin_bearer_token';
+    per_user_rbac_propagated: boolean;
+  };
+}
+
+export type IntentOSResponse =
+  | ProductIntelligenceResponse
+  | PaymentInvestigationResponse
+  | OrderIntelligenceResponse;

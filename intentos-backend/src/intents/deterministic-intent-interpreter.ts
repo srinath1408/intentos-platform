@@ -9,6 +9,13 @@ import {
 } from './schemas/compare-top-products.schema.js';
 import {
   IntentAction,
+} from './schemas/intent-action.js';
+import {
+  InvestigateOrdersAction,
+  InvestigateOrdersActionSchema,
+  OrderFilterType,
+} from './schemas/investigate-orders.schema.js';
+import {
   InvestigatePaymentsAction,
   InvestigatePaymentsActionSchema,
 } from './schemas/investigate-payments.schema.js';
@@ -27,7 +34,7 @@ const NUMBER_WORDS: Record<string, number> = {
 };
 
 const DISALLOWED_MUTATION_PATTERN =
-  /\b(delete|remove|cancel|refund|capture|void|create|update|edit|modify|drop|select\s+\*|insert|retry\s+(?:the\s+)?payment|charge|repay)\b/i;
+  /\b(delete|remove|cancel|refund|capture|void|create|update|edit|modify|drop|select\s+\*|insert|retry\s+(?:the\s+)?payment|charge|repay|ship|fulfill|deliver)\b/i;
 
 const DISALLOWED_DOMAIN_PATTERN =
   /\b(customers?|emails?|invoices?|returns?|margin|profit|cost|inventory|stock|categories?|brands?)\b/i;
@@ -39,6 +46,9 @@ const PRODUCT_SIGNAL_PATTERN =
 
 const PAYMENT_SIGNAL_PATTERN =
   /\b(payments?|payment\s+attempts?|payment\s+failures?|failed\s+payments?|retried|retries|voided|gateway|response\s+codes?|avs|cvv|unpaid)\b/i;
+
+const ORDER_SIGNAL_PATTERN =
+  /\b(orders?|fulfillments?|fulfilled|unfulfilled|shipments?|shipped|tracking|line[- ]items?|awaiting\s+shipment|canceled|cancelled)\b/i;
 
 const ORDER_ID_IN_PROMPT_PATTERN = /\b(R\d+|or_[A-Za-z0-9]+)\b/i;
 
@@ -64,12 +74,19 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
       throw this.unsupportedError();
     }
 
-    if (PAYMENT_SIGNAL_PATTERN.test(normalized) || ORDER_ID_IN_PROMPT_PATTERN.test(normalized)) {
+    if (ORDER_ID_IN_PROMPT_PATTERN.test(normalized)) {
+      if (PAYMENT_SIGNAL_PATTERN.test(normalized)) {
+        return this.interpretPaymentInvestigation(normalized);
+      }
+      return this.interpretOrderInvestigation(normalized);
+    }
+
+    if (PAYMENT_SIGNAL_PATTERN.test(normalized)) {
       return this.interpretPaymentInvestigation(normalized);
     }
 
-    if (/\border(?:s)?\b/i.test(normalized)) {
-      throw this.unsupportedError();
+    if (ORDER_SIGNAL_PATTERN.test(normalized)) {
+      return this.interpretOrderInvestigation(normalized);
     }
 
     if (!PRODUCT_ENTITY_PATTERN.test(normalized) || !PRODUCT_SIGNAL_PATTERN.test(normalized)) {
@@ -165,6 +182,96 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
     return parsed.data;
   }
 
+  private interpretOrderInvestigation(text: string): InvestigateOrdersAction {
+    const explicitOrderMatch = text.match(ORDER_ID_IN_PROMPT_PATTERN);
+    if (explicitOrderMatch?.[1]) {
+      const parsed = InvestigateOrdersActionSchema.safeParse({
+        intent: 'investigate_orders',
+        mode: 'order_lookup',
+        orderIdentifier: explicitOrderMatch[1],
+        currency: 'INR',
+      });
+      if (!parsed.success) {
+        throw new UnsupportedIntentError('Invalid order identifier for order investigation', {
+          issues: parsed.error.issues,
+        });
+      }
+      return parsed.data;
+    }
+
+    const rawOrderMatch = text.match(UNSUPPORTED_ORDER_REF_PATTERN);
+    if (
+      rawOrderMatch?.[1] &&
+      !/^(?:placed|with|this|last|today|yesterday|activity|summary|status|history|details?|awaiting|that|for|in|on|from|by|number)$/i.test(
+        rawOrderMatch[1]
+      )
+    ) {
+      throw new UnsupportedIntentError(
+        `Invalid order identifier "${rawOrderMatch[1]}". Expected an order number like R1072 or prefixed ID like or_...`
+      );
+    }
+
+    const timePreset = this.extractTimePreset(text);
+    const filter = this.extractOrderFilter(text);
+
+    if (filter) {
+      const parsed = InvestigateOrdersActionSchema.safeParse({
+        intent: 'investigate_orders',
+        mode: 'filter_orders',
+        filter,
+        timePreset,
+        limit: this.extractPaymentLimit(text),
+        currency: 'INR',
+      });
+      if (!parsed.success) {
+        throw new UnsupportedIntentError('Parsed order filter action failed schema validation', {
+          issues: parsed.error.issues,
+          allowed_presets: ALLOWED_TIME_PRESETS,
+        });
+      }
+      return parsed.data;
+    }
+
+    const isSummary =
+      /\b(summary|summarize|overview|activity|aggregate|totals?|how\s+many|count|breakdown|statistics|stats)\b/i.test(
+        text
+      );
+
+    if (isSummary) {
+      const parsed = InvestigateOrdersActionSchema.safeParse({
+        intent: 'investigate_orders',
+        mode: 'order_summary',
+        timePreset,
+        currency: 'INR',
+      });
+      if (!parsed.success) {
+        throw new UnsupportedIntentError('Parsed order summary action failed schema validation', {
+          issues: parsed.error.issues,
+          allowed_presets: ALLOWED_TIME_PRESETS,
+        });
+      }
+      return parsed.data;
+    }
+
+    throw this.unsupportedError();
+  }
+
+  private extractOrderFilter(text: string): OrderFilterType | null {
+    if (/\b(multiple\s+shipments?|multi[- ]shipment|more\s+than\s+one\s+shipment|multiple\s+fulfillments?)\b/i.test(text)) {
+      return 'multi_shipment';
+    }
+    if (/\b(canceled|cancelled)\b/i.test(text)) {
+      return 'canceled';
+    }
+    if (/\b(awaiting\s+shipment|ready\s+to\s+ship|pending\s+shipment|awaiting\s+fulfillment)\b/i.test(text)) {
+      return 'awaiting_shipment';
+    }
+    if (/\b(unfulfilled|not\s+(?:yet\s+)?fulfilled|incomplete\s+fulfillment)\b/i.test(text)) {
+      return 'unfulfilled';
+    }
+    return null;
+  }
+
   private extractPaymentLimit(text: string): number {
     const match = text.match(/\b(?:top|first|last|show|limit)\s+(\d+)\b/i);
     if (match?.[1]) {
@@ -176,14 +283,16 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
 
   private unsupportedError(): UnsupportedIntentError {
     return new UnsupportedIntentError(
-      'Unsupported request. Supported: ranking or comparing products, or investigating order payments, failed attempts, retries, and payment summaries.',
+      'Unsupported request. Supported: Product Intelligence (ranking or comparing products), Payment Investigation (order payments, failed attempts, retries, and payment summaries), and Order Intelligence (order lookups, unfulfilled/awaiting-shipment/canceled/multi-shipment filters, and order activity summaries).',
       {
         supported_examples: [
           'Compare the three best-selling products this month by revenue, units sold and price',
           'Which products sold the most units?',
-          'Investigate payments for order R1072',
+          'Investigate failed payments for order R1072',
           'Show orders with failed or retried payments this month',
-          'Summarize payment outcomes this month',
+          'Show me order R1072.',
+          'Find orders placed this month that are still unfulfilled.',
+          "Summarize this month's order activity.",
         ],
       }
     );

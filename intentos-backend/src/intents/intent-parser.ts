@@ -1,6 +1,6 @@
 import { DeterministicIntentInterpreter } from './deterministic-intent-interpreter.js';
 import { IntentInterpreter } from './intent-interpreter.js';
-import { IntentAction } from './schemas/investigate-payments.schema.js';
+import { IntentAction } from './schemas/intent-action.js';
 
 export class IntentParser implements IntentInterpreter {
   private readonly interpreter = new DeterministicIntentInterpreter();

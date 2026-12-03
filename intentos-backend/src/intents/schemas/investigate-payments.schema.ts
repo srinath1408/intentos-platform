@@ -2,7 +2,6 @@ import { z } from 'zod';
 import {
   ALLOWED_CURRENCIES,
   ALLOWED_TIME_PRESETS,
-  CompareTopProductsActionSchema,
 } from './compare-top-products.schema.js';
 
 export const ORDER_IDENTIFIER_PATTERN = /^(?:R\d+|or_[A-Za-z0-9]+)$/i;
@@ -47,10 +46,3 @@ export const InvestigatePaymentsActionSchema = z.discriminatedUnion('mode', [
 
 export type InvestigatePaymentsAction = z.infer<typeof InvestigatePaymentsActionSchema>;
 export type InvestigatePaymentsMode = InvestigatePaymentsAction['mode'];
-
-export const IntentActionSchema = z.union([
-  CompareTopProductsActionSchema,
-  InvestigatePaymentsActionSchema,
-]);
-
-export type IntentAction = z.infer<typeof IntentActionSchema>;

@@ -1,5 +1,5 @@
-import { CompareTopProductsAction } from './schemas/compare-top-products.schema.js';
+import { IntentAction } from './schemas/investigate-payments.schema.js';
 
 export interface IntentInterpreter {
-  interpret(prompt: string): CompareTopProductsAction;
+  interpret(prompt: string): IntentAction;
 }

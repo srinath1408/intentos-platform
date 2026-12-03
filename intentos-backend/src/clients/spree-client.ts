@@ -1,11 +1,31 @@
 import { SpreeApiError } from '../config/env.js';
 import {
+  SpreeOrder,
+  SpreeOrderListResponse,
+  SpreeOrderListResponseSchema,
+  SpreeOrderSchema,
+  SpreePaymentListResponse,
+  SpreePaymentListResponseSchema,
   SpreeReportingQueryRequest,
   SpreeReportingResponse,
   SpreeReportingResponseSchema,
   SpreeStore,
   SpreeStoreSchema,
 } from '../types/spree.js';
+
+export interface ListOrdersParams {
+  page?: number;
+  limit?: number;
+  sort?: string;
+  expand?: string[];
+  q?: Record<string, string | number | boolean | Array<string | number>>;
+}
+
+export interface ListOrderPaymentsParams {
+  page?: number;
+  limit?: number;
+  expand?: string[];
+}
 
 export type SpreeRequestAuth =
   | {
@@ -71,6 +91,108 @@ export class SpreeClient {
       });
     }
     return parsed.data;
+  }
+
+  async listOrders(auth: SpreeRequestAuth, params: ListOrdersParams = {}): Promise<SpreeOrderListResponse> {
+    const query = this.buildQueryString({
+      page: params.page,
+      limit: params.limit,
+      sort: params.sort,
+      expand: params.expand,
+      q: params.q,
+    });
+    const path = query ? `/api/v3/admin/orders?${query}` : '/api/v3/admin/orders';
+    const data = await this.requestJson('GET', path, undefined, auth);
+    const parsed = SpreeOrderListResponseSchema.safeParse(data);
+    if (!parsed.success) {
+      throw new SpreeApiError(502, 'Invalid orders payload returned by Spree Admin API', {
+        issues: parsed.error.issues,
+      });
+    }
+    return parsed.data;
+  }
+
+  async getOrder(
+    auth: SpreeRequestAuth,
+    orderIdOrNumber: string,
+    expand?: string[]
+  ): Promise<SpreeOrder> {
+    const trimmed = orderIdOrNumber.trim();
+    const isDirectResourceId = /^or_[A-Za-z0-9]+$/.test(trimmed) || /^external:[^:]+:.+$/.test(trimmed);
+
+    if (isDirectResourceId) {
+      const query = this.buildQueryString({ expand });
+      const path = `/api/v3/admin/orders/${encodeURIComponent(trimmed)}${query ? `?${query}` : ''}`;
+      const data = await this.requestJson('GET', path, undefined, auth);
+      const parsed = SpreeOrderSchema.safeParse(data);
+      if (!parsed.success) {
+        throw new SpreeApiError(502, 'Invalid order payload returned by Spree Admin API', {
+          issues: parsed.error.issues,
+        });
+      }
+      return parsed.data;
+    }
+
+    const result = await this.listOrders(auth, {
+      q: { number_eq: trimmed },
+      limit: 1,
+      expand,
+    });
+    const order = result.data[0];
+    if (!order) {
+      throw new SpreeApiError(404, `Order ${trimmed} was not found`);
+    }
+    return order;
+  }
+
+  async listOrderPayments(
+    auth: SpreeRequestAuth,
+    orderId: string,
+    params: ListOrderPaymentsParams = {}
+  ): Promise<SpreePaymentListResponse> {
+    const query = this.buildQueryString({
+      page: params.page,
+      limit: params.limit,
+      expand: params.expand,
+    });
+    const basePath = `/api/v3/admin/orders/${encodeURIComponent(orderId.trim())}/payments`;
+    const path = query ? `${basePath}?${query}` : basePath;
+    const data = await this.requestJson('GET', path, undefined, auth);
+    const parsed = SpreePaymentListResponseSchema.safeParse(data);
+    if (!parsed.success) {
+      throw new SpreeApiError(502, 'Invalid payments payload returned by Spree Admin API', {
+        issues: parsed.error.issues,
+      });
+    }
+    return parsed.data;
+  }
+
+  private buildQueryString(params: {
+    page?: number;
+    limit?: number;
+    sort?: string;
+    expand?: string[];
+    q?: Record<string, string | number | boolean | Array<string | number>>;
+  }): string {
+    const search = new URLSearchParams();
+    if (params.page !== undefined) search.set('page', String(params.page));
+    if (params.limit !== undefined) search.set('limit', String(params.limit));
+    if (params.sort) search.set('sort', params.sort);
+    if (params.expand && params.expand.length > 0) {
+      search.set('expand', params.expand.join(','));
+    }
+    if (params.q) {
+      for (const [key, value] of Object.entries(params.q)) {
+        if (Array.isArray(value)) {
+          for (const item of value) {
+            search.append(`q[${key}][]`, String(item));
+          }
+        } else {
+          search.set(`q[${key}]`, String(value));
+        }
+      }
+    }
+    return search.toString();
   }
 
   private buildHeaders(auth: SpreeRequestAuth, storeIdOverride?: string): Record<string, string> {

@@ -71,3 +71,128 @@ export interface SpreeReportingQueryRequest {
   limit?: number;
   currency?: string;
 }
+
+export const SpreeCreditCardSchema = z
+  .object({
+    id: z.string().min(1).optional(),
+    brand: z.string(),
+    last4: z.string(),
+    month: z.number(),
+    year: z.number(),
+    name: z.string().nullable().optional(),
+    default: z.boolean().optional(),
+    gateway_payment_profile_id: z.string().nullable().optional(),
+    payment_method_id: z.string().nullable().optional(),
+    customer_id: z.string().nullable().optional(),
+  })
+  .passthrough();
+
+export type SpreeCreditCard = z.infer<typeof SpreeCreditCardSchema>;
+
+export const SpreePaymentMethodSummarySchema = z
+  .object({
+    id: z.string().min(1),
+    name: z.string(),
+    description: z.string().nullable().optional(),
+    type: z.string().optional(),
+    session_required: z.boolean().optional(),
+    source_required: z.boolean().optional(),
+  })
+  .passthrough();
+
+export type SpreePaymentMethodSummary = z.infer<typeof SpreePaymentMethodSummarySchema>;
+
+export const SpreePaymentCaptureEventSchema = z
+  .object({
+    id: z.string().min(1),
+    status: z.string(),
+    transaction_id: z.string().nullable().optional(),
+    amount: z.union([z.string(), z.number()]),
+    created_at: z.string().optional(),
+    updated_at: z.string().optional(),
+  })
+  .passthrough();
+
+export const SpreePaymentSchema = z
+  .object({
+    id: z.string().min(1),
+    number: z.string().min(1),
+    status: z.string().min(1),
+    amount: z.union([z.string(), z.number()]),
+    captured_amount: z.union([z.string(), z.number()]).optional(),
+    payment_method_id: z.string().nullable().optional(),
+    order_id: z.string().nullable().optional(),
+    response_code: z.string().nullable().optional(),
+    avs_response: z.string().nullable().optional(),
+    cvv_response_code: z.string().nullable().optional(),
+    cvv_response_message: z.string().nullable().optional(),
+    avs_risky: z.boolean().optional(),
+    cvv_risky: z.boolean().optional(),
+    can_void: z.boolean().optional(),
+    can_capture: z.boolean().optional(),
+    requested_action: z.string().nullable().optional(),
+    gateway_dashboard_payment_url: z.string().nullable().optional(),
+    source_type: z.string().nullable().optional(),
+    source_id: z.string().nullable().optional(),
+    source: z.record(z.unknown()).nullable().optional(),
+    payment_method: SpreePaymentMethodSummarySchema.nullable().optional(),
+    capture_events: z.array(SpreePaymentCaptureEventSchema).optional(),
+    created_at: z.string(),
+    updated_at: z.string().optional(),
+  })
+  .passthrough();
+
+export type SpreePayment = z.infer<typeof SpreePaymentSchema>;
+
+export const SpreeOrderSchema = z
+  .object({
+    id: z.string().min(1),
+    number: z.string().min(1),
+    status: z.string().min(1),
+    payment_status: z.string().nullable().optional(),
+    fulfillment_status: z.string().nullable().optional(),
+    currency: z.string().min(3),
+    total: z.union([z.string(), z.number()]),
+    payment_total: z.union([z.string(), z.number()]).optional(),
+    amount_due: z.union([z.string(), z.number()]).optional(),
+    amount_left_to_pay: z.union([z.string(), z.number()]).optional(),
+    completed_at: z.string().nullable().optional(),
+    canceled_at: z.string().nullable().optional(),
+    cancel_note: z.string().nullable().optional(),
+    created_at: z.string(),
+    updated_at: z.string().optional(),
+    payments: z.array(SpreePaymentSchema).optional(),
+  })
+  .passthrough();
+
+export type SpreeOrder = z.infer<typeof SpreeOrderSchema>;
+
+export const SpreeCollectionMetaSchema = z
+  .object({
+    page: z.number().optional(),
+    limit: z.number().optional(),
+    count: z.number().optional(),
+    pages: z.number().optional(),
+    from: z.number().nullable().optional(),
+    to: z.number().nullable().optional(),
+    in: z.number().optional(),
+    previous: z.number().nullable().optional(),
+    next: z.number().nullable().optional(),
+  })
+  .passthrough();
+
+export type SpreeCollectionMeta = z.infer<typeof SpreeCollectionMetaSchema>;
+
+export const SpreeOrderListResponseSchema = z.object({
+  data: z.array(SpreeOrderSchema),
+  meta: SpreeCollectionMetaSchema.optional(),
+});
+
+export type SpreeOrderListResponse = z.infer<typeof SpreeOrderListResponseSchema>;
+
+export const SpreePaymentListResponseSchema = z.object({
+  data: z.array(SpreePaymentSchema),
+  meta: SpreeCollectionMetaSchema.optional(),
+});
+
+export type SpreePaymentListResponse = z.infer<typeof SpreePaymentListResponseSchema>;

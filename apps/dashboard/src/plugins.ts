@@ -29,6 +29,7 @@ import { defineDashboardPlugin, i18n } from '@spree/dashboard'
 import { SparklesIcon } from '@spree/dashboard-ui/icons'
 import en from './locales/en.json'
 import { IntentOsPage } from './pages/intent-os'
+import { IntentOsPaymentsPage } from './pages/intent-os-payments'
 
 // Merges your `admin.*` keys into the dashboard's namespace without dropping
 // its own. Add a bundle per locale you ship.
@@ -49,6 +50,11 @@ defineDashboardPlugin({
       key: 'intent-os',
       path: '/intent-os',
       component: IntentOsPage,
+    },
+    {
+      key: 'intent-os-payments',
+      path: '/intent-os/payments',
+      component: IntentOsPaymentsPage,
     },
   ],
 })

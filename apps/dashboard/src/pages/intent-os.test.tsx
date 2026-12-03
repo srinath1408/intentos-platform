@@ -7,10 +7,11 @@ import {
   DEFAULT_INTENT_PROMPT,
   executeIntentOsQuery,
   formatIntentOsError,
+  type PaymentInvestigationResponse,
   type ProductIntelligenceResponse,
   validateIntentPrompt,
 } from '../hooks/use-intent-os-query'
-import { INTENT_PROMPT_PLACEHOLDER, IntentOsPage, IntentOsView } from './intent-os'
+import { INTENT_EXAMPLE_PROMPTS, INTENT_PROMPT_PLACEHOLDER, IntentOsPage, IntentOsView } from './intent-os'
 
 const SAMPLE_RESPONSE: ProductIntelligenceResponse = {
   intent: 'compare_top_products',
@@ -92,12 +93,15 @@ describe('IntentOS Dashboard Integration', () => {
       <IntentOsView prompt="" isPending={false} errorMessage={null} data={null} />
     )
 
-    expect(emptyHtml).toContain('IntentOS — Product Intelligence')
+    expect(emptyHtml).toContain('IntentOS')
     expect(emptyHtml).toContain('Ready for your question')
     expect(emptyHtml).toContain('value=""')
     expect(emptyHtml).toContain(`placeholder="${INTENT_PROMPT_PLACEHOLDER}"`)
     expect(emptyHtml).toContain('disabled=""')
     expect(emptyHtml).not.toContain('Top Ranked Products')
+    for (const example of INTENT_EXAMPLE_PROMPTS) {
+      expect(emptyHtml).toContain(example)
+    }
 
     const validHtml = renderToStaticMarkup(
       <IntentOsView prompt={DEFAULT_INTENT_PROMPT} isPending={false} errorMessage={null} data={null} />
@@ -125,6 +129,9 @@ describe('IntentOS Dashboard Integration', () => {
     expect(requestSpy).toHaveBeenCalledWith('POST', '/intent-os/query', {
       body: { prompt: DEFAULT_INTENT_PROMPT },
     })
+    if (result.intent !== 'compare_top_products') {
+      throw new Error('Expected compare_top_products response')
+    }
     expect(result.products).toHaveLength(3)
 
     const html = renderToStaticMarkup(
@@ -132,6 +139,7 @@ describe('IntentOS Dashboard Integration', () => {
     )
 
     expect(html).toContain('Top Ranked Products')
+    expect(html).not.toContain('Orders Evaluated')
     expect(html).toContain('month_to_date')
     expect(html).toContain('INR')
     expect(html).toContain('Automatic Espresso Machine')
@@ -150,8 +158,69 @@ describe('IntentOS Dashboard Integration', () => {
     )
 
     expect(html).toContain('Analyzing...')
-    expect(html).toContain('Calculating product rankings...')
+    expect(html).toContain('Analyzing your query...')
     expect(html).toContain('disabled=""')
+  })
+
+  it('dispatches investigate_payments responses in IntentOsView without rendering product rankings', () => {
+    const paymentResponse: PaymentInvestigationResponse = {
+      intent: 'investigate_payments',
+      mode: 'order_lookup',
+      period: null,
+      currency: 'INR',
+      currencies_present: ['INR'],
+      coverage: {
+        truncated: false,
+        orders_scanned: 1,
+        maximum_orders: 1,
+        total_matching_orders: 1,
+        coverage_warning: null,
+      },
+      summary: {
+        orders_evaluated: 1,
+        unique_affected_orders: 1,
+        recovered_orders_count: 1,
+        unresolved_failed_orders_count: 0,
+        canceled_voided_orders_count: 0,
+        total_payment_attempts: 2,
+        completed_attempts_count: 1,
+        failed_attempts_count: 1,
+        voided_attempts_count: 0,
+      },
+      orders: [
+        {
+          order_number: 'R1072',
+          order_status: 'placed',
+          payment_status: 'paid',
+          outcome: 'recovered',
+          currency: 'INR',
+          total: 5534,
+          payment_total: 5534,
+          attempts_count: 2,
+          failed_attempts_count: 1,
+          voided_attempts_count: 0,
+          completed_attempts_count: 1,
+          created_at: '2026-12-01T19:17:18Z',
+          canceled_at: null,
+          attempts: [],
+        },
+      ],
+      explanation: ['Inspected order R1072.'],
+      limitations: ['Read-only Admin API v3 inspection.'],
+      authorization_context: {
+        spree_auth_mode: 'user_jwt',
+        per_user_rbac_propagated: true,
+      },
+    }
+
+    const html = renderToStaticMarkup(
+      <IntentOsView prompt="Investigate order R1072." isPending={false} errorMessage={null} data={paymentResponse} />
+    )
+
+    expect(html).toContain('Order Lookup')
+    expect(html).toContain('R1072')
+    expect(html).toContain('Recovered payment')
+    expect(html).not.toContain('Top Ranked Products')
   })
 
   it('renders sanitized API error states without exposing credentials', () => {

@@ -17,13 +17,21 @@ import {
 import { useState } from 'react'
 import {
   formatIntentOsError,
-  type ProductIntelligenceResponse,
+  type IntentOSResponse,
   useIntentOsQuery,
   validateIntentPrompt,
 } from '../hooks/use-intent-os-query'
+import { type OutcomeFilter, PaymentInvestigationResults } from './intent-os-payments'
 
 export const INTENT_PROMPT_PLACEHOLDER =
   'e.g. Compare the three best-selling products this month by revenue and units sold'
+
+export const INTENT_EXAMPLE_PROMPTS = [
+  'Compare the three best-selling products this month.',
+  'Investigate order R1072.',
+  'Find orders with failed or retried payments this month.',
+  'Summarize payment outcomes this month.',
+] as const
 
 export interface IntentOsViewProps {
   prompt: string
@@ -31,7 +39,11 @@ export interface IntentOsViewProps {
   onSubmit?: () => void
   isPending: boolean
   errorMessage: string | null
-  data: ProductIntelligenceResponse | null
+  data: IntentOSResponse | null
+  outcomeFilter?: OutcomeFilter
+  onOutcomeFilterChange?: (filter: OutcomeFilter) => void
+  expandedOrders?: string[]
+  onToggleOrder?: (orderNumber: string) => void
 }
 
 function formatMoney(amount: number, currency: string): string {
@@ -53,6 +65,10 @@ export function IntentOsView({
   isPending,
   errorMessage,
   data,
+  outcomeFilter = 'all',
+  onOutcomeFilterChange,
+  expandedOrders = [],
+  onToggleOrder,
 }: IntentOsViewProps) {
   const isSubmitDisabled = isPending || prompt.trim().length === 0
 
@@ -60,8 +76,8 @@ export function IntentOsView({
     <ResourceLayout
       header={
         <PageHeader
-          title="IntentOS — Product Intelligence"
-          subtitle="Ask business questions in natural language to analyze live Spree store performance."
+          title="IntentOS"
+          subtitle="Ask product performance or payment investigation questions in natural language."
         />
       }
       main={
@@ -70,10 +86,10 @@ export function IntentOsView({
             <CardHeader>
               <CardTitle>Ask IntentOS</CardTitle>
               <CardDescription>
-                Enter a product performance question. Results are computed deterministically from Spree reporting data.
+                Enter a product performance or payment investigation question. Results are computed deterministically from Spree data.
               </CardDescription>
             </CardHeader>
-            <CardContent>
+            <CardContent className="flex flex-col gap-3">
               <form
                 className="flex flex-col gap-3 sm:flex-row"
                 onSubmit={(e) => {
@@ -93,6 +109,22 @@ export function IntentOsView({
                   {isPending ? 'Analyzing...' : 'Run Query'}
                 </Button>
               </form>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-muted-foreground">Examples:</span>
+                {INTENT_EXAMPLE_PROMPTS.map((example) => (
+                  <Button
+                    key={example}
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={isPending}
+                    onClick={() => onPromptChange?.(example)}
+                  >
+                    {example}
+                  </Button>
+                ))}
+              </div>
             </CardContent>
           </Card>
 
@@ -106,8 +138,8 @@ export function IntentOsView({
           {isPending ? (
             <Card>
               <CardHeader>
-                <CardTitle>Calculating product rankings...</CardTitle>
-                <CardDescription>Fetching verified store and reporting metrics from Spree.</CardDescription>
+                <CardTitle>Analyzing your query...</CardTitle>
+                <CardDescription>Fetching verified store, reporting, or payment data from Spree.</CardDescription>
               </CardHeader>
               <CardContent className="flex flex-col gap-3">
                 <Skeleton className="h-16 w-full" />
@@ -122,13 +154,13 @@ export function IntentOsView({
               <CardHeader>
                 <CardTitle>Ready for your question</CardTitle>
                 <CardDescription>
-                  Enter a product performance question above to view top-performing products.
+                  Enter a product performance or payment investigation question above to view verified Spree insights.
                 </CardDescription>
               </CardHeader>
             </Card>
           ) : null}
 
-          {!isPending && data ? (
+          {!isPending && data && data.intent === 'compare_top_products' ? (
             <>
               <Card>
                 <CardHeader>
@@ -260,6 +292,16 @@ export function IntentOsView({
               </Card>
             </>
           ) : null}
+
+          {!isPending && data && data.intent === 'investigate_payments' ? (
+            <PaymentInvestigationResults
+              data={data}
+              outcomeFilter={outcomeFilter}
+              onOutcomeFilterChange={onOutcomeFilterChange}
+              expandedOrders={expandedOrders}
+              onToggleOrder={onToggleOrder}
+            />
+          ) : null}
         </div>
       }
     />
@@ -269,6 +311,8 @@ export function IntentOsView({
 export function IntentOsPage() {
   const [prompt, setPrompt] = useState('')
   const [validationError, setValidationError] = useState<string | null>(null)
+  const [outcomeFilter, setOutcomeFilter] = useState<OutcomeFilter>('all')
+  const [expandedOrders, setExpandedOrders] = useState<string[]>([])
   const mutation = useIntentOsQuery()
 
   function handleSubmit() {
@@ -278,10 +322,27 @@ export function IntentOsPage() {
       return
     }
     setValidationError(null)
-    mutation.mutate(prompt)
+    mutation.mutate(prompt, {
+      onSuccess: (response) => {
+        if (response.intent === 'investigate_payments') {
+          setOutcomeFilter('all')
+          if (response.mode === 'order_lookup' && response.orders.length === 1 && response.orders[0]) {
+            setExpandedOrders([response.orders[0].order_number])
+          } else {
+            setExpandedOrders([])
+          }
+        }
+      },
+    })
   }
 
-  const apiError = mutation.error ? formatIntentOsError(mutation.error) : null
+  function handleToggleOrder(orderNumber: string) {
+    setExpandedOrders((prev) =>
+      prev.includes(orderNumber) ? prev.filter((item) => item !== orderNumber) : [...prev, orderNumber]
+    )
+  }
+
+  const apiError = mutation.error ? formatIntentOsError(mutation.error, 'general') : null
 
   return (
     <IntentOsView
@@ -294,6 +355,10 @@ export function IntentOsPage() {
       isPending={mutation.isPending}
       errorMessage={validationError ?? apiError}
       data={mutation.data ?? null}
+      outcomeFilter={outcomeFilter}
+      onOutcomeFilterChange={setOutcomeFilter}
+      expandedOrders={expandedOrders}
+      onToggleOrder={handleToggleOrder}
     />
   )
 }

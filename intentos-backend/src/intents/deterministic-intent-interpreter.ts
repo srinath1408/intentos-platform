@@ -2,12 +2,16 @@ import { UnsupportedIntentError } from '../config/env.js';
 import { IntentInterpreter } from './intent-interpreter.js';
 import {
   ALLOWED_TIME_PRESETS,
-  CompareTopProductsAction,
   CompareTopProductsActionSchema,
   ProductSortBy,
   SortDirection,
   TimePreset,
 } from './schemas/compare-top-products.schema.js';
+import {
+  IntentAction,
+  InvestigatePaymentsAction,
+  InvestigatePaymentsActionSchema,
+} from './schemas/investigate-payments.schema.js';
 
 const NUMBER_WORDS: Record<string, number> = {
   one: 1,
@@ -22,13 +26,23 @@ const NUMBER_WORDS: Record<string, number> = {
   ten: 10,
 };
 
-const DISALLOWED_MUTATION_OR_DOMAIN_PATTERN =
-  /\b(delete|remove|cancel|refund|create|update|edit|modify|drop|select\s+\*|insert|customers?|emails?|orders?|payments?|transactions?|invoices?|refunds?|returns?|margin|profit|cost|inventory|stock|categories?|brands?)\b/i;
+const DISALLOWED_MUTATION_PATTERN =
+  /\b(delete|remove|cancel|refund|capture|void|create|update|edit|modify|drop|select\s+\*|insert|retry\s+(?:the\s+)?payment|charge|repay)\b/i;
+
+const DISALLOWED_DOMAIN_PATTERN =
+  /\b(customers?|emails?|invoices?|returns?|margin|profit|cost|inventory|stock|categories?|brands?)\b/i;
 
 const PRODUCT_ENTITY_PATTERN = /\b(products?|items?|best[- ]sellers?)\b/i;
 
 const PRODUCT_SIGNAL_PATTERN =
   /\b(compare|rank|ranking|top|bottom|first|best|worst|most|fewest|least|highest|lowest|cheapest|priciest|expensive|sold|selling|performing|performance|revenue|sales|units|price)\b/i;
+
+const PAYMENT_SIGNAL_PATTERN =
+  /\b(payments?|payment\s+attempts?|payment\s+failures?|failed\s+payments?|retried|retries|voided|gateway|response\s+codes?|avs|cvv|unpaid)\b/i;
+
+const ORDER_ID_IN_PROMPT_PATTERN = /\b(R\d+|or_[A-Za-z0-9]+)\b/i;
+
+const UNSUPPORTED_ORDER_REF_PATTERN = /\border\b\s*(?:#|:|\s)\s*([A-Za-z0-9_-]+)/i;
 
 const UNSUPPORTED_TIME_PATTERNS: RegExp[] = [
   /\b(last|previous|past)\s+(week|quarter|year)\b/i,
@@ -39,27 +53,27 @@ const UNSUPPORTED_TIME_PATTERNS: RegExp[] = [
 ];
 
 export class DeterministicIntentInterpreter implements IntentInterpreter {
-  interpret(prompt: string): CompareTopProductsAction {
+  interpret(prompt: string): IntentAction {
     const normalized = prompt.trim().replace(/\s+/g, ' ');
 
     if (
       !normalized ||
-      DISALLOWED_MUTATION_OR_DOMAIN_PATTERN.test(normalized) ||
-      !PRODUCT_ENTITY_PATTERN.test(normalized) ||
-      !PRODUCT_SIGNAL_PATTERN.test(normalized)
+      DISALLOWED_MUTATION_PATTERN.test(normalized) ||
+      DISALLOWED_DOMAIN_PATTERN.test(normalized)
     ) {
-      throw new UnsupportedIntentError(
-        'Unsupported request. Supported: ranking or comparing products by revenue, units sold, price, or weighted performance.',
-        {
-          supported_examples: [
-            'Compare the three best-selling products this month by revenue, units sold and price',
-            'Which products sold the most units?',
-            'What are our highest revenue products?',
-            'Show the worst-performing products.',
-            'Rank the best-performing product.',
-          ],
-        }
-      );
+      throw this.unsupportedError();
+    }
+
+    if (PAYMENT_SIGNAL_PATTERN.test(normalized) || ORDER_ID_IN_PROMPT_PATTERN.test(normalized)) {
+      return this.interpretPaymentInvestigation(normalized);
+    }
+
+    if (/\border(?:s)?\b/i.test(normalized)) {
+      throw this.unsupportedError();
+    }
+
+    if (!PRODUCT_ENTITY_PATTERN.test(normalized) || !PRODUCT_SIGNAL_PATTERN.test(normalized)) {
+      throw this.unsupportedError();
     }
 
     const timePreset = this.extractTimePreset(normalized);
@@ -87,6 +101,92 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
     }
 
     return parsed.data;
+  }
+
+  private interpretPaymentInvestigation(text: string): InvestigatePaymentsAction {
+    const explicitOrderMatch = text.match(ORDER_ID_IN_PROMPT_PATTERN);
+    if (explicitOrderMatch?.[1]) {
+      const parsed = InvestigatePaymentsActionSchema.safeParse({
+        intent: 'investigate_payments',
+        mode: 'order_lookup',
+        orderIdentifier: explicitOrderMatch[1],
+        currency: 'INR',
+      });
+      if (!parsed.success) {
+        throw new UnsupportedIntentError('Invalid order identifier for payment investigation', {
+          issues: parsed.error.issues,
+        });
+      }
+      return parsed.data;
+    }
+
+    const rawOrderMatch = text.match(UNSUPPORTED_ORDER_REF_PATTERN);
+    if (
+      rawOrderMatch?.[1] &&
+      !/^(?:payments?|history|details?|status|failures?|attempts?|retries|summary|with|for|that|in|on|from|this|last|today|yesterday)$/i.test(
+        rawOrderMatch[1]
+      )
+    ) {
+      throw new UnsupportedIntentError(
+        `Invalid order identifier "${rawOrderMatch[1]}". Expected an order number like R1072 or prefixed ID like or_...`
+      );
+    }
+
+    const timePreset = this.extractTimePreset(text);
+    const isSummary =
+      /\b(summary|summarize|overview|aggregate|totals?|how\s+many|count|rate|breakdown|statistics|stats)\b/i.test(
+        text
+      ) && !/\b(which\s+orders|list\s+orders|show\s+orders|orders\s+with)\b/i.test(text);
+
+    const candidate = isSummary
+      ? {
+          intent: 'investigate_payments' as const,
+          mode: 'summary' as const,
+          timePreset,
+          currency: 'INR' as const,
+        }
+      : {
+          intent: 'investigate_payments' as const,
+          mode: 'failed_or_retried_orders' as const,
+          timePreset,
+          limit: this.extractPaymentLimit(text),
+          includeVoidedCanceled: true,
+          currency: 'INR' as const,
+        };
+
+    const parsed = InvestigatePaymentsActionSchema.safeParse(candidate);
+    if (!parsed.success) {
+      throw new UnsupportedIntentError('Parsed payment investigation action failed schema validation', {
+        issues: parsed.error.issues,
+        allowed_presets: ALLOWED_TIME_PRESETS,
+      });
+    }
+
+    return parsed.data;
+  }
+
+  private extractPaymentLimit(text: string): number {
+    const match = text.match(/\b(?:top|first|last|show|limit)\s+(\d+)\b/i);
+    if (match?.[1]) {
+      const value = Number.parseInt(match[1], 10);
+      if (value >= 1 && value <= 50) return value;
+    }
+    return 20;
+  }
+
+  private unsupportedError(): UnsupportedIntentError {
+    return new UnsupportedIntentError(
+      'Unsupported request. Supported: ranking or comparing products, or investigating order payments, failed attempts, retries, and payment summaries.',
+      {
+        supported_examples: [
+          'Compare the three best-selling products this month by revenue, units sold and price',
+          'Which products sold the most units?',
+          'Investigate payments for order R1072',
+          'Show orders with failed or retried payments this month',
+          'Summarize payment outcomes this month',
+        ],
+      }
+    );
   }
 
   private extractLimit(text: string): number {

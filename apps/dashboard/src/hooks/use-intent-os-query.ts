@@ -64,6 +64,95 @@ export interface ProductIntelligenceResponse {
   }
 }
 
+export type OrderPaymentOutcome =
+  | 'paid'
+  | 'recovered'
+  | 'unresolved_failed'
+  | 'canceled_voided'
+  | 'pending_or_unpaid'
+
+export interface SanitizedPaymentAttempt {
+  payment_number: string
+  status: string
+  amount: number
+  captured_amount: number
+  currency: string
+  payment_method_name: string | null
+  card: {
+    brand: string
+    last4: string
+  } | null
+  diagnostics: {
+    response_code: string | null
+    avs_response: string | null
+    cvv_response_code: string | null
+    cvv_response_message: string | null
+    diagnostics_available: boolean
+    note: string | null
+  }
+  created_at: string
+  updated_at: string | null
+}
+
+export interface InvestigatedOrderPayment {
+  order_number: string
+  order_status: string
+  payment_status: string | null
+  outcome: OrderPaymentOutcome
+  currency: string
+  total: number
+  payment_total: number
+  attempts_count: number
+  failed_attempts_count: number
+  voided_attempts_count: number
+  completed_attempts_count: number
+  created_at: string
+  canceled_at: string | null
+  attempts: SanitizedPaymentAttempt[]
+}
+
+export interface PaymentInvestigationCoverage {
+  truncated: boolean
+  orders_scanned: number
+  maximum_orders: number
+  total_matching_orders: number | null
+  coverage_warning: string | null
+}
+
+export interface PaymentInvestigationResponse {
+  intent: 'investigate_payments'
+  mode: 'order_lookup' | 'failed_or_retried_orders' | 'summary'
+  period: {
+    preset: string
+    start: string
+    end: string
+    timezone: string
+  } | null
+  currency: string
+  currencies_present: string[]
+  coverage: PaymentInvestigationCoverage
+  summary: {
+    orders_evaluated: number
+    unique_affected_orders: number
+    recovered_orders_count: number
+    unresolved_failed_orders_count: number
+    canceled_voided_orders_count: number
+    total_payment_attempts: number
+    completed_attempts_count: number
+    failed_attempts_count: number
+    voided_attempts_count: number
+  }
+  orders: InvestigatedOrderPayment[]
+  explanation: string[]
+  limitations: string[]
+  authorization_context: {
+    spree_auth_mode: 'user_jwt' | 'service_api_key' | 'admin_bearer_token'
+    per_user_rbac_propagated: boolean
+  }
+}
+
+export type IntentOSResponse = ProductIntelligenceResponse | PaymentInvestigationResponse
+
 export function validateIntentPrompt(prompt: string): string | null {
   const trimmed = prompt.trim()
   if (trimmed.length === 0) {
@@ -75,12 +164,21 @@ export function validateIntentPrompt(prompt: string): string | null {
   return null
 }
 
-export function formatIntentOsError(error: unknown): string {
+export function formatIntentOsError(
+  error: unknown,
+  context: 'products' | 'payments' | 'general' = 'products'
+): string {
   if (error instanceof SpreeError) {
     if (error.status === 401) {
       return 'Your admin session could not be authenticated. Please sign in again.'
     }
     if (error.status === 403) {
+      if (context === 'payments') {
+        return 'You do not have permission to investigate orders or payments for this store.'
+      }
+      if (context === 'general') {
+        return 'You do not have permission to access this IntentOS data for this store.'
+      }
       return 'You do not have permission to view product intelligence for this store.'
     }
     if (error.status === 422) {
@@ -102,13 +200,13 @@ export function formatIntentOsError(error: unknown): string {
   return 'An unexpected error occurred while querying IntentOS.'
 }
 
-export async function executeIntentOsQuery(prompt: string): Promise<ProductIntelligenceResponse> {
+export async function executeIntentOsQuery(prompt: string): Promise<IntentOSResponse> {
   const validationError = validateIntentPrompt(prompt)
   if (validationError) {
     throw new Error(validationError)
   }
 
-  return adminClient.request<ProductIntelligenceResponse>('POST', '/intent-os/query', {
+  return adminClient.request<IntentOSResponse>('POST', '/intent-os/query', {
     body: { prompt: prompt.trim() },
   })
 }
@@ -116,5 +214,32 @@ export async function executeIntentOsQuery(prompt: string): Promise<ProductIntel
 export function useIntentOsQuery() {
   return useMutation({
     mutationFn: (prompt: string) => executeIntentOsQuery(prompt),
+  })
+}
+
+export async function executePaymentInvestigationQuery(
+  prompt: string
+): Promise<PaymentInvestigationResponse> {
+  const validationError = validateIntentPrompt(prompt)
+  if (validationError) {
+    throw new Error(validationError)
+  }
+
+  const response = await adminClient.request<IntentOSResponse>('POST', '/intent-os/query', {
+    body: { prompt: prompt.trim() },
+  })
+
+  if (response.intent !== 'investigate_payments') {
+    throw new Error(
+      'This query was interpreted as Product Intelligence. Please use the IntentOS Product Intelligence page (/intent-os) or ask a payment investigation question.'
+    )
+  }
+
+  return response
+}
+
+export function usePaymentInvestigationQuery() {
+  return useMutation({
+    mutationFn: (prompt: string) => executePaymentInvestigationQuery(prompt),
   })
 }

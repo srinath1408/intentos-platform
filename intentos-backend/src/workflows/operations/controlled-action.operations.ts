@@ -149,7 +149,7 @@ export function registerControlledActionOperations(registry: OperationRegistry):
       return {
         refund_id: created.id,
         payment_id: created.payment_id ?? input.paymentId,
-        amount: created.amount,
+        amount: created.amount ?? input.amount,
         created_at: created.created_at ?? null,
       };
     },

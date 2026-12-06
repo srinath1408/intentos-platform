@@ -214,7 +214,7 @@ export class IntentOsService {
   async confirmAction(
     actionId: string,
     authContext: IntentOsAuthContext,
-    expectedPayloadHash?: string
+    expectedPayloadHash: string
   ) {
     if (!this.controlledActionExecutor) {
       throw new Error('ControlledActionExecutor is not configured');
@@ -227,6 +227,13 @@ export class IntentOsService {
       throw new Error('ControlledActionExecutor is not configured');
     }
     return this.controlledActionExecutor.cancel(actionId, authContext);
+  }
+
+  async reconcileAction(actionId: string, authContext: IntentOsAuthContext) {
+    if (!this.controlledActionExecutor) {
+      throw new Error('ControlledActionExecutor is not configured');
+    }
+    return this.controlledActionExecutor.reconcile(actionId, authContext);
   }
 
   async listActionHistory(

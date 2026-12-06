@@ -445,6 +445,21 @@ describe('Phase 9: Controlled Actions (preview -> confirm -> execute -> verify)'
           ],
         });
       }
+      if (url.pathname === '/api/v3/admin/orders/or_1075/refunds' && method === 'GET') {
+        return jsonRes({
+          data: refunded
+            ? [
+                {
+                  id: 'ref_1',
+                  payment_id: 'pay_1075',
+                  amount: '1200.00',
+                  status: 'succeeded',
+                  created_at: new Date().toISOString(),
+                },
+              ]
+            : [],
+        });
+      }
       if (url.pathname === '/api/v3/admin/orders/or_1075/refunds' && method === 'POST') {
         refunded = true;
         return jsonRes({
@@ -577,5 +592,269 @@ describe('Phase 9: Controlled Actions (preview -> confirm -> execute -> verify)'
       required_permissions: ['write_orders'],
       missing_permissions: [],
     });
+  });
+
+  it('enforces mandatory 64-hex payload_hash, rejects mismatches with 409, protects concurrent confirm, and sanitizes history DTO', async () => {
+    let writeCalls = 0;
+
+    const fetchFn: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? 'GET';
+      if (method === 'PATCH' || method === 'POST') {
+        writeCalls += 1;
+      }
+      if (url.pathname === '/api/v3/admin/store') {
+        return jsonRes({ id: 'store_test', name: 'Test Store', default_currency: 'INR', timezone: 'UTC' });
+      }
+      if (url.pathname === '/api/v3/admin/me') {
+        return jsonRes({ user: { id: 'usr_admin_1' }, permission_keys: ['write_orders'] });
+      }
+      if (url.pathname === '/api/v3/admin/orders' && method === 'GET') {
+        return jsonRes({
+          data: [
+            {
+              id: 'or_1076',
+              number: 'R1076',
+              status: writeCalls > 0 ? 'canceled' : 'placed',
+              payment_status: 'paid',
+              fulfillment_status: 'unfulfilled',
+              currency: 'INR',
+              total: '800.00',
+              canceled_at: writeCalls > 0 ? '2026-12-06T12:00:00Z' : null,
+              created_at: '2026-12-01T10:00:00Z',
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v3/admin/orders/or_1076' && method === 'GET') {
+        return jsonRes({
+          id: 'or_1076',
+          number: 'R1076',
+          status: writeCalls > 0 ? 'canceled' : 'placed',
+          payment_status: 'paid',
+          fulfillment_status: 'unfulfilled',
+          currency: 'INR',
+          total: '800.00',
+          canceled_at: writeCalls > 0 ? '2026-12-06T12:00:00Z' : null,
+          created_at: '2026-12-01T10:00:00Z',
+        });
+      }
+      if (url.pathname === '/api/v3/admin/orders/or_1076/cancel' && method === 'PATCH') {
+        return jsonRes({
+          id: 'or_1076',
+          number: 'R1076',
+          status: 'canceled',
+          payment_status: 'paid',
+          currency: 'INR',
+          total: '800.00',
+          canceled_at: '2026-12-06T12:00:00Z',
+          created_at: '2026-12-01T10:00:00Z',
+        });
+      }
+      return jsonRes({}, 404);
+    };
+
+    const app = createApp({
+      config: BASE_CONFIG,
+      spreeClient: new SpreeClient({ baseUrl: 'http://127.0.0.1:3000', apiKey: 'k', fetchFn }),
+      contextStore: new SqliteConversationContextStore({ dbPath: ':memory:' }),
+    });
+
+    const preview = await request(app)
+      .post('/api/intent-os/query')
+      .set(USER_JWT_HEADERS)
+      .send({ prompt: 'Cancel order R1076' });
+
+    expect(preview.status).toBe(200);
+    const { action_id, payload_hash } = preview.body;
+    expect(payload_hash).toMatch(/^[a-f0-9]{64}$/);
+
+    // Missing hash -> 400, zero writes
+    const missingRes = await request(app)
+      .post(`/api/intent-os/actions/${action_id}/confirm`)
+      .set(USER_JWT_HEADERS)
+      .send({});
+    expect(missingRes.status).toBe(400);
+    expect(missingRes.body.error.code).toBe('validation_error');
+    expect(writeCalls).toBe(0);
+
+    // Malformed hash -> 400, zero writes
+    const malformedRes = await request(app)
+      .post(`/api/intent-os/actions/${action_id}/confirm`)
+      .set(USER_JWT_HEADERS)
+      .send({ payload_hash: 'not-a-valid-hash' });
+    expect(malformedRes.status).toBe(400);
+    expect(malformedRes.body.error.code).toBe('validation_error');
+    expect(writeCalls).toBe(0);
+
+    // Mismatched 64-hex hash -> 409 action_payload_mismatch, zero writes
+    const wrongHash = payload_hash === '0'.repeat(64) ? '1'.repeat(64) : '0'.repeat(64);
+    const mismatchRes = await request(app)
+      .post(`/api/intent-os/actions/${action_id}/confirm`)
+      .set(USER_JWT_HEADERS)
+      .send({ payload_hash: wrongHash });
+    expect(mismatchRes.status).toBe(409);
+    expect(mismatchRes.body.error.code).toBe('action_payload_mismatch');
+    expect(writeCalls).toBe(0);
+
+    // Concurrent duplicate confirmations with valid hash -> 1 succeeds (200), 1 rejected (409), only 1 write
+    const [r1, r2] = await Promise.all([
+      request(app)
+        .post(`/api/intent-os/actions/${action_id}/confirm`)
+        .set(USER_JWT_HEADERS)
+        .send({ payload_hash }),
+      request(app)
+        .post(`/api/intent-os/actions/${action_id}/confirm`)
+        .set(USER_JWT_HEADERS)
+        .send({ payload_hash }),
+    ]);
+
+    const statuses = [r1.status, r2.status].sort();
+    expect(statuses).toEqual([200, 409]);
+    expect(writeCalls).toBe(1);
+
+    // History response excludes internal fields and preserves safe dashboard fields
+    const historyRes = await request(app)
+      .get('/api/intent-os/actions')
+      .set(USER_JWT_HEADERS);
+
+    expect(historyRes.status).toBe(200);
+    expect(historyRes.body.actions).toHaveLength(1);
+    const item = historyRes.body.actions[0];
+    expect(item).toMatchObject({
+      action_id,
+      action_type: 'cancel_order',
+      status: 'completed',
+    });
+    expect(typeof item.created_at).toBe('string');
+    expect(typeof item.expires_at).toBe('string');
+    expect(typeof item.confirmed_at).toBe('string');
+    expect(typeof item.completed_at).toBe('string');
+    expect(item.preview).toBeDefined();
+    expect(item.before_state).toBeDefined();
+    expect(item.after_state).toBeDefined();
+    expect(Array.isArray(item.steps)).toBe(true);
+
+    expect(item.executionPlan).toBeUndefined();
+    expect(item.execution_plan).toBeUndefined();
+    expect(item.payloadHash).toBeUndefined();
+    expect(item.payload_hash).toBeUndefined();
+    expect(item.storeId).toBeUndefined();
+    expect(item.store_id).toBeUndefined();
+    expect(item.verifiedUserId).toBeUndefined();
+    expect(item.verified_user_id).toBeUndefined();
+  });
+
+  it('avoids /store on cancel and listHistory, and fetches order directly by ID during confirm revalidation', async () => {
+    const requestLog: Array<{ method: string; pathWithQuery: string }> = [];
+    let orderCanceledRemotely = false;
+
+    const fetchFn: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? 'GET';
+      requestLog.push({ method, pathWithQuery: `${url.pathname}${url.search}` });
+
+      if (url.pathname === '/api/v3/admin/store') {
+        return jsonRes({ id: 'store_test', name: 'Test Store', default_currency: 'INR', timezone: 'UTC' });
+      }
+      if (url.pathname === '/api/v3/admin/me') {
+        return jsonRes({ user: { id: 'usr_admin_1' }, permission_keys: ['write_orders'] });
+      }
+      if (url.pathname === '/api/v3/admin/orders' && method === 'GET') {
+        return jsonRes({
+          data: [
+            {
+              id: 'or_1077',
+              number: 'R1077',
+              status: orderCanceledRemotely ? 'canceled' : 'placed',
+              payment_status: 'paid',
+              fulfillment_status: 'unfulfilled',
+              currency: 'INR',
+              total: '700.00',
+              canceled_at: orderCanceledRemotely ? '2026-12-06T12:00:00Z' : null,
+              created_at: '2026-12-01T10:00:00Z',
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v3/admin/orders/or_1077' && method === 'GET') {
+        return jsonRes({
+          id: 'or_1077',
+          number: 'R1077',
+          status: orderCanceledRemotely ? 'canceled' : 'placed',
+          payment_status: 'paid',
+          fulfillment_status: 'unfulfilled',
+          currency: 'INR',
+          total: '700.00',
+          canceled_at: orderCanceledRemotely ? '2026-12-06T12:00:00Z' : null,
+          created_at: '2026-12-01T10:00:00Z',
+        });
+      }
+      if (url.pathname === '/api/v3/admin/orders/or_1077/cancel' && method === 'PATCH') {
+        return jsonRes({
+          id: 'or_1077',
+          number: 'R1077',
+          status: 'canceled',
+          payment_status: 'paid',
+          currency: 'INR',
+          total: '700.00',
+          canceled_at: '2026-12-06T12:00:00Z',
+          created_at: '2026-12-01T10:00:00Z',
+        });
+      }
+      return jsonRes({}, 404);
+    };
+
+    const app = createApp({
+      config: BASE_CONFIG,
+      spreeClient: new SpreeClient({ baseUrl: 'http://127.0.0.1:3000', apiKey: 'k', fetchFn }),
+      contextStore: new SqliteConversationContextStore({ dbPath: ':memory:' }),
+    });
+
+    // 1. Preview + Cancel: cancel calls /me without /store
+    const preview1 = await request(app)
+      .post('/api/intent-os/query')
+      .set(USER_JWT_HEADERS)
+      .send({ prompt: 'Cancel order R1077' });
+    expect(preview1.status).toBe(200);
+
+    requestLog.length = 0;
+    const cancelRes = await request(app)
+      .post(`/api/intent-os/actions/${preview1.body.action_id}/cancel`)
+      .set(USER_JWT_HEADERS);
+    expect(cancelRes.status).toBe(200);
+    expect(requestLog.some((r) => r.pathWithQuery === '/api/v3/admin/me')).toBe(true);
+    expect(requestLog.some((r) => r.pathWithQuery === '/api/v3/admin/store')).toBe(false);
+
+    // 2. listHistory calls /me without /store
+    requestLog.length = 0;
+    const histRes = await request(app)
+      .get('/api/intent-os/actions')
+      .set(USER_JWT_HEADERS);
+    expect(histRes.status).toBe(200);
+    expect(requestLog.some((r) => r.pathWithQuery === '/api/v3/admin/me')).toBe(true);
+    expect(requestLog.some((r) => r.pathWithQuery === '/api/v3/admin/store')).toBe(false);
+
+    // 3. Confirm fetches order directly by ID (not ?q[number_eq]=R1077) and revalidates live state
+    const preview2 = await request(app)
+      .post('/api/intent-os/query')
+      .set(USER_JWT_HEADERS)
+      .send({ prompt: 'Cancel order R1077' });
+    expect(preview2.status).toBe(200);
+
+    // Simulate remote cancellation before user confirms -> confirm must fetch /orders/or_1077 and reject with 422
+    orderCanceledRemotely = true;
+    requestLog.length = 0;
+    const staleConfirm = await request(app)
+      .post(`/api/intent-os/actions/${preview2.body.action_id}/confirm`)
+      .set(USER_JWT_HEADERS)
+      .send({ payload_hash: preview2.body.payload_hash });
+
+    expect(staleConfirm.status).toBe(422);
+    expect(requestLog.some((r) => r.pathWithQuery === '/api/v3/admin/store')).toBe(true);
+    expect(requestLog.some((r) => r.pathWithQuery === '/api/v3/admin/me')).toBe(true);
+    expect(requestLog.some((r) => r.pathWithQuery.startsWith('/api/v3/admin/orders/or_1077'))).toBe(true);
+    expect(requestLog.some((r) => r.pathWithQuery.includes('number_eq'))).toBe(false);
+    expect(requestLog.some((r) => r.method === 'PATCH')).toBe(false);
   });
 });

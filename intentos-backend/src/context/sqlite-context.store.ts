@@ -49,6 +49,7 @@ export class SqliteConversationContextStore implements ConversationHistoryStore 
 
   private initSchema(): void {
     this.db.exec(`
+      PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
       PRAGMA foreign_keys = ON;
       CREATE TABLE IF NOT EXISTS contexts (
@@ -234,55 +235,67 @@ export class SqliteConversationContextStore implements ConversationHistoryStore 
 
       const now = this.now();
       const trimmedPrompt = prompt.trim().slice(0, 500);
-      const row = this.db
-        .prepare('SELECT COALESCE(MAX(sequence), 0) AS max_seq, title FROM contexts LEFT JOIN messages USING (context_id) WHERE contexts.context_id = ? GROUP BY contexts.context_id')
-        .get(contextId) as { max_seq?: number; title?: string } | undefined;
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        const row = this.db
+          .prepare('SELECT COALESCE(MAX(sequence), 0) AS max_seq, title FROM contexts LEFT JOIN messages USING (context_id) WHERE contexts.context_id = ? GROUP BY contexts.context_id')
+          .get(contextId) as { max_seq?: number; title?: string } | undefined;
 
-      const nextSeq = Number(row?.max_seq ?? 0) + 1;
-      const insertMsg = this.db.prepare(
-        `INSERT INTO messages (
-          message_id, context_id, store_id, verified_user_id, sequence, role, prompt_text, response_json, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      );
-      insertMsg.run(
-        randomUUID(),
-        contextId,
-        principal.storeId,
-        principal.verifiedUserId,
-        nextSeq,
-        'user',
-        trimmedPrompt,
-        null,
-        now
-      );
-      insertMsg.run(
-        randomUUID(),
-        contextId,
-        principal.storeId,
-        principal.verifiedUserId,
-        nextSeq + 1,
-        'assistant',
-        null,
-        JSON.stringify(response),
-        now
-      );
+        const nextSeq = Number(row?.max_seq ?? 0) + 1;
+        const insertMsg = this.db.prepare(
+          `INSERT INTO messages (
+            message_id, context_id, store_id, verified_user_id, sequence, role, prompt_text, response_json, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        );
+        insertMsg.run(
+          randomUUID(),
+          contextId,
+          principal.storeId,
+          principal.verifiedUserId,
+          nextSeq,
+          'user',
+          trimmedPrompt,
+          null,
+          now
+        );
+        insertMsg.run(
+          randomUUID(),
+          contextId,
+          principal.storeId,
+          principal.verifiedUserId,
+          nextSeq + 1,
+          'assistant',
+          null,
+          JSON.stringify(response),
+          now
+        );
 
-      if (row?.title === 'New conversation' && trimmedPrompt.length > 0) {
-        const title =
-          trimmedPrompt.length > MAX_TITLE_CHARS
-            ? `${trimmedPrompt.slice(0, MAX_TITLE_CHARS - 1)}…`
-            : trimmedPrompt;
-        this.db.prepare('UPDATE contexts SET title = ? WHERE context_id = ?').run(title, contextId);
+        if (row?.title === 'New conversation' && trimmedPrompt.length > 0) {
+          const title =
+            trimmedPrompt.length > MAX_TITLE_CHARS
+              ? `${trimmedPrompt.slice(0, MAX_TITLE_CHARS - 1)}…`
+              : trimmedPrompt;
+          this.db.prepare('UPDATE contexts SET title = ? WHERE context_id = ?').run(title, contextId);
+        }
+
+        // Enforce bounded message count per conversation
+        this.db
+          .prepare(
+            `DELETE FROM messages WHERE context_id = ? AND message_id NOT IN (
+              SELECT message_id FROM messages WHERE context_id = ? ORDER BY sequence DESC LIMIT ?
+            )`
+          )
+          .run(contextId, contextId, MAX_MESSAGES_PER_CONTEXT);
+
+        this.db.exec('COMMIT');
+      } catch (err) {
+        try {
+          this.db.exec('ROLLBACK');
+        } catch {
+          // Ignore rollback failure if transaction was already rolled back by SQLite.
+        }
+        throw err;
       }
-
-      // Enforce bounded message count per conversation
-      this.db
-        .prepare(
-          `DELETE FROM messages WHERE context_id = ? AND message_id NOT IN (
-            SELECT message_id FROM messages WHERE context_id = ? ORDER BY sequence DESC LIMIT ?
-          )`
-        )
-        .run(contextId, contextId, MAX_MESSAGES_PER_CONTEXT);
     });
   }
 

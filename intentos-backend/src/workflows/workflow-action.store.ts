@@ -67,10 +67,12 @@ export interface FinalizeActionExecutionInput {
 export interface SqliteWorkflowActionStoreOptions {
   dbPath?: string;
   defaultTtlMs?: number;
+  staleExecutingThresholdMs?: number;
   now?: () => number;
 }
 
 const DEFAULT_ACTION_TTL_MS = 10 * 60 * 1000;
+const DEFAULT_STALE_EXECUTING_THRESHOLD_MS = 20 * 1000;
 
 function stableStringify(value: unknown): string {
   if (value === null || typeof value !== 'object') {
@@ -118,6 +120,7 @@ function mapRow(row: Record<string, unknown>): StoredWorkflowActionRecord {
 export class SqliteWorkflowActionStore {
   private readonly db: DatabaseSync;
   private readonly defaultTtlMs: number;
+  private readonly staleExecutingThresholdMs: number;
   private readonly now: () => number;
 
   constructor(options: SqliteWorkflowActionStoreOptions = {}) {
@@ -127,6 +130,8 @@ export class SqliteWorkflowActionStore {
     }
     this.db = new DatabaseSync(dbPath);
     this.defaultTtlMs = options.defaultTtlMs ?? DEFAULT_ACTION_TTL_MS;
+    this.staleExecutingThresholdMs =
+      options.staleExecutingThresholdMs ?? DEFAULT_STALE_EXECUTING_THRESHOLD_MS;
     this.now = options.now ?? (() => Date.now());
     this.initSchema();
   }
@@ -137,6 +142,7 @@ export class SqliteWorkflowActionStore {
 
   private initSchema(): void {
     this.db.exec(`
+      PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
       PRAGMA foreign_keys = ON;
       CREATE TABLE IF NOT EXISTS workflow_actions (
@@ -181,6 +187,23 @@ export class SqliteWorkflowActionStore {
          WHERE status = 'pending_confirmation' AND expires_at <= ?`
       )
       .run(nowMs);
+
+    const staleBeforeMs = nowMs - this.staleExecutingThresholdMs;
+    this.db
+      .prepare(
+        `UPDATE workflow_actions
+         SET status = 'uncertain',
+             error_code = COALESCE(error_code, 'stale_execution_timeout'),
+             error_message = COALESCE(
+               error_message,
+               'Action remained in executing state beyond the stale threshold; outcome is uncertain.'
+             ),
+             completed_at = COALESCE(completed_at, ?)
+         WHERE status = 'executing'
+           AND confirmed_at IS NOT NULL
+           AND confirmed_at <= ?`
+      )
+      .run(nowMs, staleBeforeMs);
   }
 
   createPending(input: CreatePendingActionInput): StoredWorkflowActionRecord {
@@ -237,9 +260,17 @@ export class SqliteWorkflowActionStore {
   claimForExecution(
     actionId: string,
     principal: VerifiedUserPrincipal,
-    expectedPayloadHash?: string
+    expectedPayloadHash: string
   ): StoredWorkflowActionRecord {
     this.assertPrincipal(principal);
+    if (typeof expectedPayloadHash !== 'string' || !/^[a-f0-9]{64}$/.test(expectedPayloadHash)) {
+      throw new AppError(
+        400,
+        'validation_error',
+        'payload_hash must be a 64-character lowercase hex SHA-256 hash'
+      );
+    }
+
     const nowMs = this.now();
     this.expireStaleInternal(nowMs);
 
@@ -248,7 +279,7 @@ export class SqliteWorkflowActionStore {
       throw new AppError(404, 'action_not_found', 'Workflow action was not found');
     }
 
-    if (expectedPayloadHash && existing.payloadHash !== expectedPayloadHash) {
+    if (existing.payloadHash !== expectedPayloadHash) {
       throw new AppError(409, 'action_payload_mismatch', 'Confirmation payload does not match previewed action');
     }
 
@@ -364,6 +395,56 @@ export class SqliteWorkflowActionStore {
 
     if (result.changes !== 1) {
       throw new AppError(409, 'action_state_conflict', 'Action is not in executing state');
+    }
+
+    return this.getOwned(actionId, principal)!;
+  }
+
+  tryFinalizeUncertain(
+    actionId: string,
+    principal: VerifiedUserPrincipal,
+    input: {
+      status: 'completed' | 'failed' | 'uncertain';
+      afterState?: Record<string, unknown> | null;
+      errorCode?: string | null;
+      errorMessage?: string | null;
+    }
+  ): StoredWorkflowActionRecord {
+    this.assertPrincipal(principal);
+    const nowMs = this.now();
+
+    const result = this.db
+      .prepare(
+        `UPDATE workflow_actions
+         SET status = ?,
+             after_state_json = COALESCE(?, after_state_json),
+             error_code = ?,
+             error_message = ?,
+             completed_at = COALESCE(completed_at, ?)
+         WHERE action_id = ?
+           AND store_id = ?
+           AND verified_user_id = ?
+           AND status = 'uncertain'`
+      )
+      .run(
+        input.status,
+        input.afterState ? JSON.stringify(input.afterState) : null,
+        input.errorCode ?? null,
+        input.errorMessage ?? null,
+        nowMs,
+        actionId,
+        principal.storeId,
+        principal.verifiedUserId
+      );
+
+    // If another concurrent recovery already transitioned this row out of 'uncertain',
+    // return the authoritative persisted row without overwriting it.
+    if (result.changes === 0) {
+      const current = this.getOwned(actionId, principal);
+      if (!current) {
+        throw new AppError(404, 'action_not_found', 'Workflow action was not found');
+      }
+      return current;
     }
 
     return this.getOwned(actionId, principal)!;

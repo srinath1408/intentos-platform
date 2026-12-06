@@ -12,13 +12,52 @@ import {
   ControlledActionTarget,
   WorkflowStepResult,
 } from '../types/intent.js';
-import { SpreeFulfillment, SpreeMe, SpreeOrder, SpreePayment, SpreeStore } from '../types/spree.js';
+import { SpreeFulfillment, SpreeMe, SpreeOrder, SpreePayment, SpreeRefund, SpreeStore } from '../types/spree.js';
 import { createControlledActionOperationRegistry } from '../workflows/operations/controlled-action.operations.js';
 import {
+  ControlledActionStatus,
   ControlledActionType,
   SqliteWorkflowActionStore,
   StoredWorkflowActionRecord,
 } from '../workflows/workflow-action.store.js';
+
+export interface PublicActionHistoryItem {
+  action_id: string;
+  context_id: string | null;
+  action_type: ControlledActionType;
+  status: ControlledActionStatus;
+  preview: Record<string, unknown>;
+  before_state: Record<string, unknown>;
+  after_state: Record<string, unknown> | null;
+  steps: WorkflowStepResult[] | null;
+  workflow_run_id: string | null;
+  error_code: string | null;
+  error_message: string | null;
+  created_at: string;
+  expires_at: string;
+  confirmed_at: string | null;
+  completed_at: string | null;
+}
+
+function toPublicActionHistoryItem(record: StoredWorkflowActionRecord): PublicActionHistoryItem {
+  return {
+    action_id: record.actionId,
+    context_id: record.contextId,
+    action_type: record.actionType,
+    status: record.status,
+    preview: record.preview,
+    before_state: record.beforeState,
+    after_state: record.afterState,
+    steps: record.steps,
+    workflow_run_id: record.workflowRunId,
+    error_code: record.errorCode,
+    error_message: record.errorMessage,
+    created_at: new Date(record.createdAt).toISOString(),
+    expires_at: new Date(record.expiresAt).toISOString(),
+    confirmed_at: record.confirmedAt !== null ? new Date(record.confirmedAt).toISOString() : null,
+    completed_at: record.completedAt !== null ? new Date(record.completedAt).toISOString() : null,
+  };
+}
 import { WorkflowEngine, WorkflowStepDefinition } from '../workflows/workflow-engine.js';
 import { WorkflowHistoryStore } from '../workflows/workflow-history.js';
 
@@ -114,6 +153,27 @@ function buildTargetSummary(
   };
 }
 
+function getExpectedRequestedAmount(
+  executionPlan: Record<string, unknown>,
+  beforeState: Record<string, unknown>,
+  preview: Record<string, unknown>
+): number | null {
+  if (typeof beforeState.requested_amount === 'number' && Number.isFinite(beforeState.requested_amount)) {
+    return beforeState.requested_amount;
+  }
+  const proposed = preview.proposed_changes as { parameters?: Record<string, unknown> } | undefined;
+  const paramAmt = proposed?.parameters?.amount;
+  if (typeof paramAmt === 'string' || typeof paramAmt === 'number') {
+    const parsed = parseMoney(paramAmt);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  const intent = executionPlan.intent as { amount?: number } | undefined;
+  if (typeof intent?.amount === 'number' && Number.isFinite(intent.amount) && intent.amount > 0) {
+    return intent.amount;
+  }
+  return null;
+}
+
 export class ControlledActionExecutor {
   private readonly engine: WorkflowEngine;
 
@@ -141,6 +201,50 @@ export class ControlledActionExecutor {
       mode: 'user_jwt',
       userJwt,
       storeId,
+    };
+  }
+
+  private async listAllOrderRefunds(
+    auth: SpreeRequestAuth,
+    orderId: string
+  ): Promise<{ refunds: SpreeRefund[]; truncated: boolean }> {
+    const refunds: SpreeRefund[] = [];
+    const seenIds = new Set<string>();
+    const maxPages = 5;
+    const limit = 50;
+    let truncated = false;
+
+    for (let page = 1; page <= maxPages; page += 1) {
+      const res = await this.spreeClient.listOrderRefunds(auth, orderId, { page, limit });
+      for (const refund of res.data) {
+        if (!seenIds.has(refund.id)) {
+          seenIds.add(refund.id);
+          refunds.push(refund);
+        }
+      }
+      const totalPages = res.meta?.pages;
+      const hasMore =
+        totalPages !== undefined ? page < totalPages : res.data.length === limit;
+      if (!hasMore || res.data.length === 0) {
+        break;
+      }
+      if (page === maxPages) {
+        truncated = true;
+      }
+    }
+
+    return { refunds, truncated };
+  }
+
+  private async resolveVerifiedUserPrincipal(auth: SpreeRequestAuth): Promise<VerifiedUserPrincipal> {
+    if (auth.mode !== 'user_jwt') {
+      throw new UnauthorizedError('Authenticated user_jwt mode is required');
+    }
+    const me = await this.spreeClient.getMe(auth);
+    return {
+      authMode: 'user_jwt',
+      storeId: auth.storeId,
+      verifiedUserId: me.user.id,
     };
   }
 
@@ -469,6 +573,7 @@ export class ControlledActionExecutor {
         }
 
         const amountStr = refundAmount.toFixed(2);
+        const beforeRefunds = await this.listAllOrderRefunds(auth, order.id);
         return {
           target: buildTargetSummary(order, currency, { payment: targetPayment }),
           canonicalPayload: {
@@ -485,6 +590,10 @@ export class ControlledActionExecutor {
             payment_id: targetPayment.id,
             payment_number: targetPayment.number,
             captured_amount: maxRefundable,
+            requested_amount: refundAmount,
+            refund_scope: refundAmount < maxRefundable ? 'partial' : 'full',
+            before_refund_ids: beforeRefunds.refunds.map((r) => r.id),
+            before_refunds_truncated: beforeRefunds.truncated,
           },
           proposedChanges: {
             summary: `Create refund of ${currency} ${amountStr} against payment ${targetPayment.number} on order ${order.number}.`,
@@ -672,32 +781,19 @@ export class ControlledActionExecutor {
       }
 
       case 'create_refund': {
-        const payments =
-          order.payments ?? (await this.spreeClient.listOrderPayments(auth, order.id)).data;
-        const targetPayment = payments.find((p) => p.id === target.payment_id);
-        const beforePaymentTotal = beforeState.payment_total !== null && beforeState.payment_total !== undefined
-          ? Number(beforeState.payment_total)
-          : null;
-        const afterPaymentTotal = order.payment_total !== undefined ? parseMoney(order.payment_total) : null;
-        const afterState: Record<string, unknown> = {
-          order_id: order.id,
-          order_number: order.number,
-          payment_status: order.payment_status ?? null,
-          payment_total: afterPaymentTotal,
-          payment_id: targetPayment?.id ?? target.payment_id ?? null,
-          payment_item_status: targetPayment?.status ?? null,
-        };
-        const verified =
-          (order.payment_status ?? '').toLowerCase().includes('refund') ||
-          (beforePaymentTotal !== null && afterPaymentTotal !== null && afterPaymentTotal < beforePaymentTotal) ||
-          (targetPayment?.status ?? '').toLowerCase() === 'void';
+        const result = await this.reconcileActionState(
+          'create_refund',
+          auth,
+          beforeState,
+          target,
+          {},
+          {}
+        );
         return {
-          verified,
-          checkedAt,
-          afterState,
-          summary: verified
-            ? `Verified refund reflected on order ${order.number} (payment_status=${order.payment_status ?? 'updated'}).`
-            : `Post-action check did not detect a refund state change on order ${order.number} (payment_status=${order.payment_status ?? 'unknown'}).`,
+          verified: result.outcome === 'confirmed_success',
+          checkedAt: result.checkedAt,
+          afterState: result.afterState ?? {},
+          summary: result.summary,
         };
       }
     }
@@ -706,7 +802,7 @@ export class ControlledActionExecutor {
   async confirm(
     actionId: string,
     authContext: IntentOsAuthContext,
-    expectedPayloadHash?: string
+    expectedPayloadHash: string
   ): Promise<ActionExecutionResponse> {
     const auth = this.toSpreeAuth(authContext);
     const { store, principal } = await this.revalidatePrincipal(auth);
@@ -721,10 +817,14 @@ export class ControlledActionExecutor {
     const storeCurrency = resolveStoreCurrency(store);
     const storeTimezone = normalizeStoreTimezone(store.timezone);
 
-    // Revalidate live business state immediately before executing the mutation.
+    // Revalidate live business state immediately before executing the mutation,
+    // fetching directly by the already-resolved order_id when available.
+    const revalidationIntent: ProposeActionIntent = previewTarget.order_id
+      ? { ...plan.intent, orderIdentifier: previewTarget.order_id }
+      : plan.intent;
     let revalidated: EvaluatedActionPlan;
     try {
-      revalidated = await this.evaluateActionPlan(plan.intent, auth, storeCurrency);
+      revalidated = await this.evaluateActionPlan(revalidationIntent, auth, storeCurrency);
     } catch (preconditionErr) {
       const msg = preconditionErr instanceof Error ? preconditionErr.message : 'Precondition revalidation failed';
       const code = preconditionErr instanceof AppError ? preconditionErr.code : 'action_precondition_failed';
@@ -844,7 +944,7 @@ export class ControlledActionExecutor {
 
   async cancel(actionId: string, authContext: IntentOsAuthContext): Promise<ActionExecutionResponse> {
     const auth = this.toSpreeAuth(authContext);
-    const { principal } = await this.revalidatePrincipal(auth);
+    const principal = await this.resolveVerifiedUserPrincipal(auth);
     const canceled = this.actionStore.cancelPending(actionId, principal);
     const previewTarget = (canceled.preview.target ?? {}) as ControlledActionTarget;
     return this.toExecutionResponse(canceled, previewTarget, {
@@ -856,15 +956,437 @@ export class ControlledActionExecutor {
     });
   }
 
+  private async reconcileActionState(
+    actionType: ControlledActionType,
+    auth: SpreeRequestAuth,
+    beforeState: Record<string, unknown>,
+    target: ControlledActionTarget,
+    executionPlan: Record<string, unknown> = {},
+    preview: Record<string, unknown> = {},
+    confirmedAtMs: number | null = null
+  ): Promise<{
+    outcome: 'confirmed_success' | 'confirmed_failure' | 'uncertain';
+    checkedAt: string;
+    afterState: Record<string, unknown> | null;
+    summary: string;
+  }> {
+    const order = await this.spreeClient.getOrder(auth, target.order_id, ['payments', 'fulfillments']);
+    const checkedAt = new Date().toISOString();
+
+    switch (actionType) {
+      case 'fulfill_order': {
+        const fulfillments =
+          order.fulfillments ?? (await this.spreeClient.listOrderFulfillments(auth, order.id)).data;
+        const targetFulfillment = fulfillments.find((f) => f.id === target.fulfillment_id);
+        const afterState: Record<string, unknown> = {
+          order_id: order.id,
+          order_number: order.number,
+          order_status: order.status,
+          fulfillment_status: order.fulfillment_status ?? null,
+          fulfillment_id: targetFulfillment?.id ?? target.fulfillment_id ?? null,
+          fulfillment_item_status: targetFulfillment?.status ?? null,
+          fulfilled_at: targetFulfillment?.fulfilled_at ?? null,
+          tracking: targetFulfillment?.tracking ?? null,
+        };
+        if (!targetFulfillment) {
+          return {
+            outcome: 'uncertain',
+            checkedAt,
+            afterState,
+            summary: `Target fulfillment ${target.fulfillment_id ?? ''} was not present in Spree response; outcome remains uncertain.`,
+          };
+        }
+        if (isFulfillmentShipped(targetFulfillment)) {
+          return {
+            outcome: 'confirmed_success',
+            checkedAt,
+            afterState,
+            summary: `Reconciled fulfillment ${targetFulfillment.number} is "${targetFulfillment.status}" in Spree.`,
+          };
+        }
+        if (isFulfillmentCancelableOrPending(targetFulfillment)) {
+          return {
+            outcome: 'confirmed_failure',
+            checkedAt,
+            afterState,
+            summary: `Reconciled fulfillment ${targetFulfillment.number} is still "${targetFulfillment.status}" in Spree; shipment did not complete.`,
+          };
+        }
+        return {
+          outcome: 'uncertain',
+          checkedAt,
+          afterState,
+          summary: `Fulfillment ${targetFulfillment.number} is in "${targetFulfillment.status}" state; outcome remains uncertain.`,
+        };
+      }
+
+      case 'capture_payment': {
+        const payments =
+          order.payments ?? (await this.spreeClient.listOrderPayments(auth, order.id)).data;
+        const targetPayment = payments.find((p) => p.id === target.payment_id);
+        const beforeCaptured = Number(beforeState.captured_amount ?? 0);
+        const hasExplicitCapturedAmount =
+          targetPayment?.captured_amount !== undefined && targetPayment?.captured_amount !== null;
+        const afterCaptured =
+          targetPayment && hasExplicitCapturedAmount ? getCapturedAmount(targetPayment) : null;
+        const requestedAmount = getExpectedRequestedAmount(executionPlan, beforeState, preview);
+        const afterState: Record<string, unknown> = {
+          order_id: order.id,
+          order_number: order.number,
+          payment_status: order.payment_status ?? null,
+          payment_id: targetPayment?.id ?? target.payment_id ?? null,
+          payment_item_status: targetPayment?.status ?? null,
+          captured_amount: afterCaptured,
+        };
+        if (!targetPayment) {
+          return {
+            outcome: 'uncertain',
+            checkedAt,
+            afterState,
+            summary: `Target payment ${target.payment_id ?? ''} was not present in Spree response; outcome remains uncertain.`,
+          };
+        }
+        const statusLower = targetPayment.status.toLowerCase();
+        if (statusLower === 'processing') {
+          return {
+            outcome: 'uncertain',
+            checkedAt,
+            afterState,
+            summary: `Payment ${targetPayment.number} is currently processing; outcome remains uncertain.`,
+          };
+        }
+        if (!hasExplicitCapturedAmount && statusLower !== 'completed') {
+          return {
+            outcome: 'uncertain',
+            checkedAt,
+            afterState,
+            summary: `Payment ${targetPayment.number} omitted captured_amount in Spree response; outcome remains uncertain.`,
+          };
+        }
+
+        const effectiveCaptured = afterCaptured ?? getCapturedAmount(targetPayment);
+        const capturedDelta = roundCurrency(effectiveCaptured - beforeCaptured, 2);
+
+        if (requestedAmount !== null) {
+          if (hasExplicitCapturedAmount && Math.abs(capturedDelta - requestedAmount) <= 0.01) {
+            return {
+              outcome: 'confirmed_success',
+              checkedAt,
+              afterState,
+              summary: `Reconciled payment ${targetPayment.number} captured ${capturedDelta.toFixed(2)} (status: "${targetPayment.status}").`,
+            };
+          }
+          if (
+            statusLower === 'completed' &&
+            (!hasExplicitCapturedAmount || capturedDelta >= requestedAmount - 0.01)
+          ) {
+            return {
+              outcome: 'confirmed_success',
+              checkedAt,
+              afterState,
+              summary: `Reconciled payment ${targetPayment.number} is "${targetPayment.status}" (captured delta: ${capturedDelta.toFixed(2)}).`,
+            };
+          }
+          if (capturedDelta > 0 && capturedDelta < requestedAmount - 0.01) {
+            return {
+              outcome: 'uncertain',
+              checkedAt,
+              afterState,
+              summary: `Payment ${targetPayment.number} captured ${capturedDelta.toFixed(2)} instead of requested ${requestedAmount.toFixed(2)}; outcome remains uncertain.`,
+            };
+          }
+        } else if (statusLower === 'completed' || (hasExplicitCapturedAmount && capturedDelta > 0)) {
+          return {
+            outcome: 'confirmed_success',
+            checkedAt,
+            afterState,
+            summary: `Reconciled payment ${targetPayment.number} is "${targetPayment.status}" (captured: ${effectiveCaptured}).`,
+          };
+        }
+
+        if (
+          hasExplicitCapturedAmount &&
+          (statusLower === 'pending' || statusLower === 'checkout') &&
+          targetPayment.can_capture === true &&
+          capturedDelta <= 0
+        ) {
+          return {
+            outcome: 'confirmed_failure',
+            checkedAt,
+            afterState,
+            summary: `Reconciled payment ${targetPayment.number} is still "${targetPayment.status}" with can_capture=true and captured=${effectiveCaptured}; capture did not complete.`,
+          };
+        }
+
+        return {
+          outcome: 'uncertain',
+          checkedAt,
+          afterState,
+          summary: `Payment ${targetPayment.number} is in "${targetPayment.status}" state; outcome remains uncertain.`,
+        };
+      }
+
+      case 'cancel_order': {
+        const afterState: Record<string, unknown> = {
+          order_id: order.id,
+          order_number: order.number,
+          order_status: order.status,
+          payment_status: order.payment_status ?? null,
+          fulfillment_status: order.fulfillment_status ?? null,
+          canceled_at: order.canceled_at ?? null,
+        };
+        if (isOrderCanceled(order)) {
+          return {
+            outcome: 'confirmed_success',
+            checkedAt,
+            afterState,
+            summary: `Reconciled order ${order.number} is "${order.status}" in Spree.`,
+          };
+        }
+        if (order.status && (order.canceled_at === null || order.canceled_at === undefined)) {
+          return {
+            outcome: 'confirmed_failure',
+            checkedAt,
+            afterState,
+            summary: `Reconciled order ${order.number} is still "${order.status}" in Spree; cancellation did not complete.`,
+          };
+        }
+        return {
+          outcome: 'uncertain',
+          checkedAt,
+          afterState,
+          summary: `Order ${order.number} state could not be conclusively determined.`,
+        };
+      }
+
+      case 'create_refund': {
+        const { refunds, truncated } = await this.listAllOrderRefunds(auth, order.id);
+        const beforeRefundIds = Array.isArray(beforeState.before_refund_ids)
+          ? (beforeState.before_refund_ids as string[])
+          : null;
+        const beforeTruncated = Boolean(beforeState.before_refunds_truncated);
+        const requestedAmount = getExpectedRequestedAmount(executionPlan, beforeState, preview);
+        const capturedBefore =
+          typeof beforeState.captured_amount === 'number' ? beforeState.captured_amount : null;
+        const refundScope =
+          requestedAmount !== null && capturedBefore !== null
+            ? requestedAmount < capturedBefore - 0.01
+              ? 'partial'
+              : 'full'
+            : 'unknown';
+
+        const afterState: Record<string, unknown> = {
+          order_id: order.id,
+          order_number: order.number,
+          payment_id: target.payment_id ?? null,
+          requested_amount: requestedAmount,
+          refund_scope: refundScope,
+          refunds_count: refunds.length,
+          refunds_truncated: truncated,
+        };
+
+        if (truncated || beforeTruncated || beforeRefundIds === null) {
+          return {
+            outcome: 'uncertain',
+            checkedAt,
+            afterState,
+            summary: `Refund list for order ${order.number} is truncated or lacks baseline refund IDs; outcome remains uncertain.`,
+          };
+        }
+
+        const newRefunds = refunds.filter((r) => !beforeRefundIds.includes(r.id));
+        const attributable = newRefunds.filter((r) => {
+          if (r.payment_id !== target.payment_id) return false;
+          if (r.amount === null || r.amount === undefined) return false;
+          if (requestedAmount !== null && Math.abs(parseMoney(r.amount) - requestedAmount) > 0.01) {
+            return false;
+          }
+          if (confirmedAtMs !== null && r.created_at) {
+            const createdMs = Date.parse(r.created_at);
+            if (Number.isFinite(createdMs) && createdMs < confirmedAtMs - 5000) {
+              return false;
+            }
+          }
+          return true;
+        });
+
+        if (attributable.length === 0) {
+          return {
+            outcome: 'uncertain',
+            checkedAt,
+            afterState,
+            summary: `No attributable new refund record was found yet for payment ${target.payment_number ?? target.payment_id ?? ''}; outcome remains uncertain.`,
+          };
+        }
+
+        if (attributable.length > 1) {
+          return {
+            outcome: 'uncertain',
+            checkedAt,
+            afterState,
+            summary: `Multiple matching new refund records were found for order ${order.number}; outcome remains uncertain.`,
+          };
+        }
+
+        const matched = attributable[0]!;
+        const refundStatus = (matched.status ?? '').toLowerCase();
+        const enrichedAfterState: Record<string, unknown> = {
+          ...afterState,
+          refund_id: matched.id,
+          refund_amount: matched.amount !== null ? parseMoney(matched.amount) : null,
+          refund_status: matched.status ?? null,
+        };
+
+        if (refundStatus === 'failed') {
+          return {
+            outcome: 'confirmed_failure',
+            checkedAt,
+            afterState: enrichedAfterState,
+            summary: `Refund ${matched.id} failed in Spree${matched.failure_reason ? `: ${matched.failure_reason}` : ''}.`,
+          };
+        }
+
+        if (refundStatus === 'requested' || refundStatus === 'pending') {
+          return {
+            outcome: 'uncertain',
+            checkedAt,
+            afterState: enrichedAfterState,
+            summary: `Refund ${matched.id} is still "${matched.status}" awaiting payment provider confirmation; outcome remains uncertain.`,
+          };
+        }
+
+        return {
+          outcome: 'confirmed_success',
+          checkedAt,
+          afterState: enrichedAfterState,
+          summary: `Verified ${refundScope === 'partial' ? 'partial ' : refundScope === 'full' ? 'full ' : ''}refund ${matched.id} (${matched.amount ?? requestedAmount ?? ''}) against payment ${target.payment_number ?? target.payment_id ?? ''} on order ${order.number}.`,
+        };
+      }
+    }
+  }
+
+  async reconcile(actionId: string, authContext: IntentOsAuthContext): Promise<ActionExecutionResponse> {
+    const auth = this.toSpreeAuth(authContext);
+    const principal = await this.resolveVerifiedUserPrincipal(auth);
+
+    const record = this.actionStore.getOwned(actionId, principal);
+    if (!record) {
+      throw new AppError(404, 'action_not_found', 'Workflow action was not found');
+    }
+
+    const previewTarget = (record.preview.target ?? {}) as ControlledActionTarget;
+
+    if (record.status === 'executing') {
+      throw new AppError(409, 'action_already_executing', 'Action is currently executing and has not reached the stale threshold');
+    }
+
+    if (
+      record.status === 'pending_confirmation' ||
+      record.status === 'canceled' ||
+      record.status === 'expired'
+    ) {
+      throw new AppError(
+        409,
+        'action_cannot_be_reconciled',
+        `Action with status "${record.status}" cannot be reconciled`
+      );
+    }
+
+    // Idempotent return if already reconciled/finalized.
+    if (record.status === 'completed' || record.status === 'failed') {
+      return this.toExecutionResponse(record, previewTarget, {
+        verified: record.status === 'completed',
+        checkedAt: record.completedAt ? new Date(record.completedAt).toISOString() : null,
+        reconciledUncertain: true,
+        afterState: record.afterState,
+        summary:
+          record.status === 'completed'
+            ? `Action ${record.actionId} was already reconciled as completed.`
+            : record.errorMessage ?? `Action ${record.actionId} was already reconciled as failed.`,
+      });
+    }
+
+    // record.status === 'uncertain': perform strictly read-only Spree reconciliation.
+    let reconciliation: Awaited<ReturnType<ControlledActionExecutor['reconcileActionState']>>;
+    try {
+      reconciliation = await this.reconcileActionState(
+        record.actionType,
+        auth,
+        record.beforeState,
+        previewTarget,
+        record.executionPlan,
+        record.preview,
+        record.confirmedAt
+      );
+    } catch (err) {
+      if (err instanceof AppError && (err.statusCode === 401 || err.statusCode === 403)) {
+        throw err;
+      }
+      return this.toExecutionResponse(record, previewTarget, {
+        verified: false,
+        checkedAt: null,
+        reconciledUncertain: true,
+        afterState: record.afterState,
+        summary: 'Unable to reach Spree to reconcile uncertain action; status remains uncertain.',
+      });
+    }
+
+    if (reconciliation.outcome === 'confirmed_success') {
+      const updated = this.actionStore.tryFinalizeUncertain(actionId, principal, {
+        status: 'completed',
+        afterState: reconciliation.afterState,
+        errorCode: null,
+        errorMessage: null,
+      });
+      return this.toExecutionResponse(updated, previewTarget, {
+        verified: updated.status === 'completed',
+        checkedAt: reconciliation.checkedAt,
+        reconciledUncertain: true,
+        afterState: updated.afterState,
+        summary: reconciliation.summary,
+      });
+    }
+
+    if (reconciliation.outcome === 'confirmed_failure') {
+      const updated = this.actionStore.tryFinalizeUncertain(actionId, principal, {
+        status: 'failed',
+        afterState: reconciliation.afterState,
+        errorCode: 'reconciled_not_applied',
+        errorMessage: reconciliation.summary,
+      });
+      return this.toExecutionResponse(updated, previewTarget, {
+        verified: false,
+        checkedAt: reconciliation.checkedAt,
+        reconciledUncertain: true,
+        afterState: updated.afterState,
+        summary: reconciliation.summary,
+      });
+    }
+
+    const stillUncertain = this.actionStore.tryFinalizeUncertain(actionId, principal, {
+      status: 'uncertain',
+      afterState: reconciliation.afterState,
+      errorCode: record.errorCode ?? 'stale_execution_timeout',
+      errorMessage: reconciliation.summary,
+    });
+    return this.toExecutionResponse(stillUncertain, previewTarget, {
+      verified: false,
+      checkedAt: reconciliation.checkedAt,
+      reconciledUncertain: true,
+      afterState: stillUncertain.afterState,
+      summary: reconciliation.summary,
+    });
+  }
+
   async listHistory(
     authContext: IntentOsAuthContext,
     options: { limit?: number; offset?: number } = {}
-  ): Promise<{ actions: StoredWorkflowActionRecord[]; has_more: boolean }> {
+  ): Promise<{ actions: PublicActionHistoryItem[]; has_more: boolean }> {
     const auth = this.toSpreeAuth(authContext);
-    const { principal } = await this.revalidatePrincipal(auth);
+    const principal = await this.resolveVerifiedUserPrincipal(auth);
     const result = this.actionStore.listHistory(principal, options);
     return {
-      actions: result.actions,
+      actions: result.actions.map(toPublicActionHistoryItem),
       has_more: result.hasMore,
     };
   }

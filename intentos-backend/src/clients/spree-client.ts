@@ -15,6 +15,8 @@ import {
   SpreePaymentListResponseSchema,
   SpreePaymentSchema,
   SpreeRefund,
+  SpreeRefundListResponse,
+  SpreeRefundListResponseSchema,
   SpreeRefundSchema,
   SpreeReportingQueryRequest,
   SpreeReportingResponse,
@@ -212,6 +214,28 @@ export class SpreeClient {
     const parsed = SpreeFulfillmentListResponseSchema.safeParse(data);
     if (!parsed.success) {
       throw new SpreeApiError(502, 'Invalid fulfillments payload returned by Spree Admin API', {
+        issues: parsed.error.issues,
+      });
+    }
+    return parsed.data;
+  }
+
+  async listOrderRefunds(
+    auth: SpreeRequestAuth,
+    orderId: string,
+    params: ListOrderPaymentsParams = {}
+  ): Promise<SpreeRefundListResponse> {
+    const query = this.buildQueryString({
+      page: params.page,
+      limit: params.limit,
+      expand: params.expand,
+    });
+    const basePath = `/api/v3/admin/orders/${encodeURIComponent(orderId.trim())}/refunds`;
+    const path = query ? `${basePath}?${query}` : basePath;
+    const data = await this.requestJson('GET', path, undefined, auth, undefined, params.signal);
+    const parsed = SpreeRefundListResponseSchema.safeParse(data);
+    if (!parsed.success) {
+      throw new SpreeApiError(502, 'Invalid refunds payload returned by Spree Admin API', {
         issues: parsed.error.issues,
       });
     }

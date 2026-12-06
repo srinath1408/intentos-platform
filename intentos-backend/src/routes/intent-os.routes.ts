@@ -29,10 +29,12 @@ const ActionParamsSchema = z.object({
 
 const ConfirmActionBodySchema = z
   .object({
-    payload_hash: z.string().min(1).optional(),
+    payload_hash: z
+      .string({ required_error: 'payload_hash is required' })
+      .trim()
+      .regex(/^[a-f0-9]{64}$/, 'payload_hash must be a 64-character lowercase hex SHA-256 hash'),
   })
-  .optional()
-  .default({});
+  .strict();
 
 export function createIntentOsRouter(service: IntentOsService): Router {
   const router = Router();
@@ -107,6 +109,20 @@ export function createIntentOsRouter(service: IntentOsService): Router {
       }
       const { actionId } = ActionParamsSchema.parse(req.params);
       const result = await service.cancelAction(actionId, authContext);
+      res.status(200).json(result);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/actions/:actionId/reconcile', async (req, res, next) => {
+    try {
+      const authContext = getAuthContext(res);
+      if (!authContext) {
+        throw new UnauthorizedError('Authentication required');
+      }
+      const { actionId } = ActionParamsSchema.parse(req.params);
+      const result = await service.reconcileAction(actionId, authContext);
       res.status(200).json(result);
     } catch (error) {
       next(error);

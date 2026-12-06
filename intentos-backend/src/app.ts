@@ -60,7 +60,10 @@ export function createApp({ config, spreeClient, contextStore, llmAdapter }: App
     new SqliteConversationContextStore({
       dbPath,
     });
-  const actionStore = new SqliteWorkflowActionStore({ dbPath });
+  const actionStore = new SqliteWorkflowActionStore({
+    dbPath,
+    staleExecutingThresholdMs: config.SPREE_TIMEOUT_MS * 2,
+  });
   const controlledActionExecutor = new ControlledActionExecutor(client, actionStore);
   const adapter =
     llmAdapter ??

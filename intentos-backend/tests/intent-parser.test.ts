@@ -16,7 +16,6 @@ describe('DeterministicIntentInterpreter & IntentParser', () => {
       intent: 'compare_top_products',
       limit: 3,
       timePreset: 'month_to_date',
-      currency: 'INR',
       metrics: ['revenue', 'units_sold', 'price'],
       sortBy: 'weighted_score',
       sortDirection: 'desc',

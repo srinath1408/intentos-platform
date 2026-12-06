@@ -1,10 +1,15 @@
 import express, { Express } from 'express';
 import { SpreeClient } from './clients/spree-client.js';
 import { AppConfig } from './config/env.js';
+import { ConversationContextStore } from './context/context.types.js';
+import { FollowUpResolver } from './context/follow-up-resolver.js';
+import { SqliteConversationContextStore } from './context/sqlite-context.store.js';
 import { CompareTopProductsExecutor } from './executors/compare-top-products.executor.js';
 import { OrderInvestigationExecutor } from './executors/order-investigation.executor.js';
 import { PaymentInvestigationExecutor } from './executors/payment-investigation.executor.js';
+import { WorkflowExecutor } from './executors/workflow.executor.js';
 import { IntentParser } from './intents/intent-parser.js';
+import { LlmIntentAdapter } from './intents/llm-intent-adapter.js';
 import { requireServiceAuth } from './middleware/auth.js';
 import { errorHandler } from './middleware/error-handler.js';
 import { createIntentOsRouter } from './routes/intent-os.routes.js';
@@ -13,11 +18,17 @@ import { IntentOsService } from './services/intent-os.service.js';
 export interface AppDependencies {
   config: AppConfig;
   spreeClient?: SpreeClient;
+  contextStore?: ConversationContextStore;
+  llmAdapter?: LlmIntentAdapter;
 }
 
-export function createApp({ config, spreeClient }: AppDependencies): Express {
+export function createApp({ config, spreeClient, contextStore, llmAdapter }: AppDependencies): Express {
   const app = express();
   app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.locals.requestStartMs = Date.now();
+    next();
+  });
   app.use(express.json({ limit: '64kb' }));
 
   app.get('/health', (_req, res) => {
@@ -38,7 +49,31 @@ export function createApp({ config, spreeClient }: AppDependencies): Express {
   const productExecutor = new CompareTopProductsExecutor(client);
   const paymentExecutor = new PaymentInvestigationExecutor(client);
   const orderExecutor = new OrderInvestigationExecutor(client);
-  const service = new IntentOsService(parser, productExecutor, paymentExecutor, orderExecutor);
+  const workflowExecutor = new WorkflowExecutor(client);
+  const store =
+    contextStore ??
+    new SqliteConversationContextStore({
+      dbPath:
+        config.CONVERSATION_DB_PATH ??
+        (config.NODE_ENV === 'test' ? ':memory:' : 'data/intentos-conversations.sqlite'),
+    });
+  const adapter =
+    llmAdapter ??
+    new LlmIntentAdapter({
+      apiKey: config.GEMINI_API_KEY,
+      model: config.LLM_MODEL,
+      timeoutMs: config.LLM_TIMEOUT_MS,
+    });
+  const service = new IntentOsService(
+    parser,
+    productExecutor,
+    paymentExecutor,
+    orderExecutor,
+    workflowExecutor,
+    store,
+    new FollowUpResolver(),
+    adapter
+  );
 
   app.use('/api/intent-os', requireServiceAuth(config.INTENTOS_API_TOKEN), createIntentOsRouter(service));
 

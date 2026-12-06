@@ -1,39 +1,22 @@
 import { SpreeClient, SpreeRequestAuth } from '../clients/spree-client.js';
-import { AppError } from '../config/env.js';
+import {
+  parseFormattedPriceAmount,
+  parseMoney,
+  resolveStoreCurrency,
+  roundCurrency,
+} from '../domain/money.js';
+import { normalizeStoreTimezone } from '../domain/time-range.js';
 import {
   CompareTopProductsAction,
   ProductSortBy,
   SortDirection,
 } from '../intents/schemas/compare-top-products.schema.js';
 import { IntentOsAuthContext } from '../middleware/auth.js';
+import { VerifiedUserPrincipal } from '../types/auth.js';
 import { ProductIntelligenceResponse, RankedProductComparison } from '../types/intent.js';
 import { SpreeReportingRow, SpreeStore } from '../types/spree.js';
 
 const REPORTING_MAX_LIMIT = 1000;
-
-function parseMoneyNumber(value: string | number | undefined): number {
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? value : 0;
-  }
-  if (typeof value === 'string') {
-    const parsed = Number.parseFloat(value);
-    return Number.isFinite(parsed) ? parsed : 0;
-  }
-  return 0;
-}
-
-function parseFormattedPriceAmount(display: string | null | undefined): number | null {
-  if (!display) return null;
-  const cleaned = display.replace(/[^0-9.-]/g, '');
-  if (!cleaned) return null;
-  const parsed = Number.parseFloat(cleaned);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-function roundTo(value: number, decimals: number): number {
-  const factor = 10 ** decimals;
-  return Math.round((value + Number.EPSILON) * factor) / factor;
-}
 
 interface ScoredRow {
   productId: string;
@@ -76,8 +59,8 @@ export function rankReportingRows(
 ): RankedProductComparison[] {
   const scored: ScoredRow[] = rows.map((row) => {
     const product = row.dimensions.product;
-    const netRevenue = parseMoneyNumber(row.metrics.net_sales.value);
-    const grossRevenue = parseMoneyNumber(row.metrics.gross_sales?.value ?? row.metrics.net_sales.value);
+    const netRevenue = parseMoney(row.metrics.net_sales.value);
+    const grossRevenue = parseMoney(row.metrics.gross_sales?.value ?? row.metrics.net_sales.value);
     const unitsSold = row.metrics.units_sold.value;
 
     const revenueShare = totalNetRevenue > 0 ? netRevenue / totalNetRevenue : 0;
@@ -145,25 +128,29 @@ export function rankReportingRows(
     },
     units_sold: item.unitsSold,
     net_revenue: {
-      amount: roundTo(item.netRevenue, 2),
+      amount: roundCurrency(item.netRevenue, 2),
       display: item.netRevenueDisplay,
       currency,
     },
     gross_revenue: {
-      amount: roundTo(item.grossRevenue, 2),
+      amount: roundCurrency(item.grossRevenue, 2),
       display: item.grossRevenueDisplay,
       currency,
     },
     shares: {
-      revenue_share_pct: roundTo(item.revenueShare * 100, 2),
-      units_share_pct: roundTo(item.unitsShare * 100, 2),
+      revenue_share_pct: roundCurrency(item.revenueShare * 100, 2),
+      units_share_pct: roundCurrency(item.unitsShare * 100, 2),
     },
-    score: roundTo(item.rawScorePct, 2),
+    score: roundCurrency(item.rawScorePct, 2),
   }));
 }
 
 export class CompareTopProductsExecutor {
   constructor(private readonly spreeClient: SpreeClient) {}
+
+  get authMode(): 'service_api_key' | 'admin_bearer_token' {
+    return this.spreeClient.authMode;
+  }
 
   async authenticateUser(authContext: Extract<IntentOsAuthContext, { mode: 'user_jwt' }>): Promise<SpreeStore> {
     return this.spreeClient.getStore({
@@ -171,6 +158,45 @@ export class CompareTopProductsExecutor {
       userJwt: authContext.userJwt,
       storeId: authContext.storeId,
     });
+  }
+
+  async resolveVerifiedHistoryPrincipal(
+    authContext: Extract<IntentOsAuthContext, { mode: 'user_jwt' }>
+  ): Promise<VerifiedUserPrincipal> {
+    const me = await this.spreeClient.getMe({
+      mode: 'user_jwt',
+      userJwt: authContext.userJwt,
+      storeId: authContext.storeId,
+    });
+
+    return {
+      storeId: authContext.storeId,
+      verifiedUserId: me.user.id,
+      authMode: 'user_jwt',
+    };
+  }
+
+  async resolveVerifiedPrincipal(
+    authContext: Extract<IntentOsAuthContext, { mode: 'user_jwt' }>
+  ): Promise<{ store: SpreeStore; principal: VerifiedUserPrincipal }> {
+    const requestAuth: SpreeRequestAuth = {
+      mode: 'user_jwt',
+      userJwt: authContext.userJwt,
+      storeId: authContext.storeId,
+    };
+    const [store, me] = await Promise.all([
+      this.spreeClient.getStore(requestAuth),
+      this.spreeClient.getMe(requestAuth),
+    ]);
+
+    return {
+      store,
+      principal: {
+        storeId: store.id,
+        verifiedUserId: me.user.id,
+        authMode: 'user_jwt',
+      },
+    };
   }
 
   async execute(
@@ -184,13 +210,8 @@ export class CompareTopProductsExecutor {
         : { mode: 'service' };
 
     const store = preauthenticatedStore ?? (await this.spreeClient.getStore(requestAuth));
-    const effectiveCurrency = action.currency || store.default_currency;
-
-    if (store.default_currency !== effectiveCurrency) {
-      throw new AppError(422, 'currency_mismatch', `Store default currency is ${store.default_currency}, expected ${effectiveCurrency}`);
-    }
-
-    const storeTimezone = store.timezone?.trim() || 'UTC';
+    const effectiveCurrency = resolveStoreCurrency(store);
+    const storeTimezone = normalizeStoreTimezone(store.timezone);
 
     const report = await this.spreeClient.queryReporting(
       {
@@ -205,8 +226,8 @@ export class CompareTopProductsExecutor {
       requestAuth
     );
 
-    const totalNetRevenue = parseMoneyNumber(report.totals.net_sales.value);
-    const totalGrossRevenue = parseMoneyNumber(report.totals.gross_sales?.value ?? report.totals.net_sales.value);
+    const totalNetRevenue = parseMoney(report.totals.net_sales.value);
+    const totalGrossRevenue = parseMoney(report.totals.gross_sales?.value ?? report.totals.net_sales.value);
     const totalUnitsSold = report.totals.units_sold.value;
 
     const products = rankReportingRows(
@@ -271,8 +292,8 @@ export class CompareTopProductsExecutor {
         tie_breakers: tieBreakers,
       },
       totals: {
-        net_revenue: roundTo(totalNetRevenue, 2),
-        gross_revenue: roundTo(totalGrossRevenue, 2),
+        net_revenue: roundCurrency(totalNetRevenue, 2),
+        gross_revenue: roundCurrency(totalGrossRevenue, 2),
         units_sold: totalUnitsSold,
         products_with_sales: report.rows.length,
       },

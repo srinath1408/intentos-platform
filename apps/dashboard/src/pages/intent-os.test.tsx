@@ -12,7 +12,7 @@ import {
   type ProductIntelligenceResponse,
   validateIntentPrompt,
 } from '../hooks/use-intent-os-query'
-import { INTENT_EXAMPLE_PROMPTS, INTENT_PROMPT_PLACEHOLDER, IntentOsPage, IntentOsView } from './intent-os'
+import { INTENT_PROMPT_PLACEHOLDER, IntentOsPage, IntentOsView } from './intent-os'
 
 const SAMPLE_RESPONSE: ProductIntelligenceResponse = {
   intent: 'compare_top_products',
@@ -97,13 +97,12 @@ describe('IntentOS Dashboard Integration', () => {
     expect(emptyHtml).toContain('IntentOS')
     expect(emptyHtml).toContain('product performance, payment outcomes and failures, or orders and fulfillment')
     expect(emptyHtml).toContain('Ready for your question')
-    expect(emptyHtml).toContain('value=""')
+    expect(emptyHtml).toContain('<textarea')
     expect(emptyHtml).toContain(`placeholder="${INTENT_PROMPT_PLACEHOLDER}"`)
     expect(emptyHtml).toContain('disabled=""')
     expect(emptyHtml).not.toContain('Top Ranked Products')
-    for (const example of INTENT_EXAMPLE_PROMPTS) {
-      expect(emptyHtml).toContain(example.replace(/'/g, '&#x27;'))
-    }
+    expect(emptyHtml).not.toContain('Examples:')
+    expect(emptyHtml).toContain('sticky bottom-0')
 
     const validHtml = renderToStaticMarkup(
       <IntentOsView prompt={DEFAULT_INTENT_PROMPT} isPending={false} errorMessage={null} data={null} />
@@ -119,7 +118,7 @@ describe('IntentOS Dashboard Integration', () => {
       </QueryClientProvider>
     )
 
-    expect(html).toContain('value=""')
+    expect(html).toContain('></textarea>')
     expect(html).toContain(`placeholder="${INTENT_PROMPT_PLACEHOLDER}"`)
     expect(html).toContain('disabled=""')
   })
@@ -411,5 +410,164 @@ describe('IntentOS Dashboard Integration', () => {
     )
     expect(html).toContain('disabled=""')
     expect(html).toContain('Please enter a business question before submitting.')
+  })
+
+  it('sends context_id when continuing a conversation and renders clarification, history, and lazy older-message controls', async () => {
+    const requestSpy = vi.spyOn(adminClient, 'request').mockResolvedValueOnce({
+      intent: 'clarification_required',
+      status: 'clarification_required',
+      code: 'missing_product_comparison_criterion',
+      question: 'How would you like to rank products?',
+      missing_fields: ['ranking_criterion'],
+      possible_interpretations: [],
+      suggested_prompts: ['Revenue', 'Units sold'],
+      authorization_context: { spree_auth_mode: 'user_jwt', per_user_rbac_propagated: true },
+    })
+
+    await executeIntentOsQuery('Give me a product overview', '00000000-0000-4000-8000-000000000001')
+    expect(requestSpy).toHaveBeenCalledWith('POST', '/intent-os/query', {
+      body: {
+        prompt: 'Give me a product overview',
+        context_id: '00000000-0000-4000-8000-000000000001',
+      },
+    })
+
+    const sevenConversations = Array.from({ length: 7 }, (_, i) => ({
+      context_id: `00000000-0000-4000-8000-00000000000${i + 1}`,
+      title: i === 0 ? 'Give me a product overview' : `Conversation ${i + 1}`,
+      active_subject: 'compare_top_products',
+      turn_count: 1,
+      created_at: '2026-12-06T00:00:00Z',
+      last_accessed_at: '2026-12-06T00:01:00Z',
+      expires_at: '2026-12-08T00:01:00Z',
+    }))
+
+    // Closed history panel does not render the right drawer, while sticky bottom composer and messages remain
+    const closedPanelHtml = renderToStaticMarkup(
+      <IntentOsView
+        prompt=""
+        isPending={false}
+        errorMessage={null}
+        data={null}
+        activeContextId="00000000-0000-4000-8000-000000000001"
+        hasOlderMessages={true}
+        isHistoryOpen={false}
+        showScrollToLatest={true}
+        onToggleHistory={() => {}}
+        onNewConversation={() => {}}
+        onLoadOlderMessages={() => {}}
+        onScrollToLatest={() => {}}
+        conversations={sevenConversations}
+        messages={[
+          {
+            message_id: 'm1',
+            sequence: 1,
+            role: 'user',
+            prompt: 'Give me a product overview',
+            created_at: '2026-12-06T00:00:00Z',
+          },
+          {
+            message_id: 'm2',
+            sequence: 2,
+            role: 'assistant',
+            created_at: '2026-12-06T00:00:01Z',
+            response: {
+              intent: 'clarification_required',
+              status: 'clarification_required',
+              code: 'missing_product_comparison_criterion',
+              question: 'How would you like to rank products?',
+              missing_fields: ['ranking_criterion'],
+              possible_interpretations: [],
+              suggested_prompts: ['Revenue', 'Units sold'],
+              authorization_context: { spree_auth_mode: 'user_jwt', per_user_rbac_propagated: true },
+            },
+          },
+        ]}
+      />
+    )
+
+    expect(closedPanelHtml).toContain('Conversation history')
+    expect(closedPanelHtml).toContain('New Conversation')
+    expect(closedPanelHtml).toContain('Close active conversation')
+    expect(closedPanelHtml).toContain('sticky bottom-0')
+    expect(closedPanelHtml).toContain('pb-6')
+    expect(closedPanelHtml).toContain('Scroll to latest message')
+    expect(closedPanelHtml).toContain('Load older messages')
+    expect(closedPanelHtml).toContain('Clarification Needed')
+    expect(closedPanelHtml).toContain('How would you like to rank products?')
+    expect(closedPanelHtml).toContain('Revenue')
+    expect(closedPanelHtml).not.toContain('Ready for your question')
+    expect(closedPanelHtml).not.toContain('Conversation history panel')
+
+    // Open history panel in recent mode shows 5 most recent + View all conversations
+    const recentPanelHtml = renderToStaticMarkup(
+      <IntentOsView
+        prompt=""
+        isPending={false}
+        errorMessage={null}
+        data={null}
+        activeContextId="00000000-0000-4000-8000-000000000001"
+        isHistoryOpen={true}
+        historyMode="recent"
+        conversations={sevenConversations}
+        onCloseHistory={() => {}}
+        onViewAllConversations={() => {}}
+      />
+    )
+    expect(recentPanelHtml).toContain('Conversation history panel')
+    expect(recentPanelHtml).toContain('Recent Conversations')
+    expect(recentPanelHtml).toContain('Give me a product overview')
+    expect(recentPanelHtml).toContain('Conversation 5')
+    expect(recentPanelHtml).not.toContain('Conversation 6')
+    expect(recentPanelHtml).toContain('View all conversations')
+
+    // Full history mode shows all loaded conversations, Back to recent, and Load more
+    const fullPanelHtml = renderToStaticMarkup(
+      <IntentOsView
+        prompt=""
+        isPending={false}
+        errorMessage={null}
+        data={null}
+        isHistoryOpen={true}
+        historyMode="all"
+        hasMoreConversations={true}
+        conversations={sevenConversations}
+        onCloseHistory={() => {}}
+        onBackToRecentConversations={() => {}}
+        onLoadMoreConversations={() => {}}
+      />
+    )
+    expect(fullPanelHtml).toContain('All Conversations')
+    expect(fullPanelHtml).toContain('Back to recent conversations')
+    expect(fullPanelHtml).toContain('Conversation 7')
+    expect(fullPanelHtml).toContain('Load more conversations')
+
+    // Empty & error states inside right history panel
+    const emptyPanelHtml = renderToStaticMarkup(
+      <IntentOsView
+        prompt=""
+        isPending={false}
+        errorMessage={null}
+        data={null}
+        isHistoryOpen={true}
+        conversations={[]}
+      />
+    )
+    expect(emptyPanelHtml).toContain('No saved conversations yet.')
+
+    const bgErrorHtml = renderToStaticMarkup(
+      <IntentOsView
+        prompt=""
+        isPending={false}
+        errorMessage={null}
+        data={null}
+        isHistoryOpen={true}
+        conversationsError="Recent conversations could not be loaded right now."
+        onRetryConversations={() => {}}
+      />
+    )
+    expect(bgErrorHtml).toContain('Recent conversations could not be loaded right now.')
+    expect(bgErrorHtml).toContain('Retry')
+    expect(bgErrorHtml).not.toContain('Unable to run query')
   })
 })

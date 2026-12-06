@@ -154,7 +154,7 @@ describe('IntentOS API & Config', () => {
     expect(JSON.stringify(res.body)).not.toContain('sk_test_placeholder');
   });
 
-  it('authenticates user_jwt against /api/v3/admin/store before intent parsing and forwards exact headers', async () => {
+  it('authenticates user_jwt against /api/v3/admin/store and /api/v3/admin/me before intent parsing and forwards exact headers', async () => {
     const fetchMock = vi.fn().mockImplementation(async (url: string) => {
       if (url.endsWith('/api/v3/admin/store')) {
         return new Response(
@@ -163,6 +163,15 @@ describe('IntentOS API & Config', () => {
             name: 'Intent-OS',
             default_currency: 'INR',
             timezone: 'UTC',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v3/admin/me')) {
+        return new Response(
+          JSON.stringify({
+            user: { id: 'adm_test_1' },
+            permission_keys: ['read_reports'],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
@@ -193,7 +202,7 @@ describe('IntentOS API & Config', () => {
       per_user_rbac_propagated: true,
     });
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     for (const call of fetchMock.mock.calls) {
       const headers = (call[1] as RequestInit).headers as Record<string, string>;
       expect(headers['Authorization']).toBe(`Bearer ${SAMPLE_USER_JWT}`);
@@ -224,10 +233,13 @@ describe('IntentOS API & Config', () => {
       .set('X-Spree-Store-Id', 'store_UkLWZg9DAJ')
       .send({ prompt: 'Unsupported prompt that would otherwise 422' });
 
-    // Must be 401 from Spree /store check, not 422 from IntentParser, and no service fallback call.
+    // Must be 401 from Spree /store + /me concurrent pre-auth, not 422 from IntentParser, and no service fallback call.
     expect(res.status).toBe(401);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0]?.[0]).toBe('http://localhost:3000/api/v3/admin/store');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual([
+      'http://localhost:3000/api/v3/admin/store',
+      'http://localhost:3000/api/v3/admin/me',
+    ]);
   });
 
   it('preserves Spree 403 from reporting endpoint without falling back to service key', async () => {
@@ -239,6 +251,15 @@ describe('IntentOS API & Config', () => {
             name: 'Intent-OS',
             default_currency: 'INR',
             timezone: 'UTC',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v3/admin/me')) {
+        return new Response(
+          JSON.stringify({
+            user: { id: 'adm_test_1' },
+            permission_keys: ['read_orders'],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
@@ -265,7 +286,7 @@ describe('IntentOS API & Config', () => {
 
     expect(res.status).toBe(403);
     expect(res.body.error.message).toBe('Insufficient Spree permissions');
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('isolates concurrent user_jwt requests with different JWTs and store IDs', async () => {
@@ -286,6 +307,15 @@ describe('IntentOS API & Config', () => {
             name: 'Store',
             default_currency: 'INR',
             timezone: 'UTC',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v3/admin/me')) {
+        return new Response(
+          JSON.stringify({
+            user: { id: h['X-Spree-Store-Id'] === 'store_Alpha' ? 'adm_alpha' : 'adm_beta' },
+            permission_keys: ['read_reports'],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
@@ -327,5 +357,74 @@ describe('IntentOS API & Config', () => {
     expect(
       seen.filter((e) => e.store === 'store_Beta').every((e) => e.auth === `Bearer ${SAMPLE_USER_JWT_2}`)
     ).toBe(true);
+  });
+
+  it('executes unfulfilled order-processing query end-to-end via POST /api/intent-os/query in user_jwt mode', async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      if (url.endsWith('/api/v3/admin/store')) {
+        return new Response(
+          JSON.stringify({
+            id: 'store_UkLWZg9DAJ',
+            name: 'Intent-OS',
+            default_currency: 'INR',
+            timezone: 'UTC',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v3/admin/me')) {
+        return new Response(
+          JSON.stringify({ user: { id: 'adm_test_1' }, permission_keys: ['read_orders'] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/v3/admin/orders')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: 'or_1072',
+                number: 'R1072',
+                status: 'placed',
+                payment_status: 'paid',
+                fulfillment_status: 'unfulfilled',
+                currency: 'INR',
+                total: '5534.0',
+                item_count: 1,
+                created_at: '2026-12-01T19:17:19Z',
+                completed_at: '2026-12-01T19:17:19Z',
+                canceled_at: null,
+                items: [],
+                fulfillments: [],
+              },
+            ],
+            meta: { count: 1, page: 1, pages: 1 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const spreeClient = new SpreeClient({
+      baseUrl: 'http://127.0.0.1:3000',
+      apiKey: 'sk_test_placeholder',
+      fetchFn: fetchMock as unknown as typeof fetch,
+    });
+    const app = createApp({ config: TEST_CONFIG, spreeClient });
+
+    const res = await request(app)
+      .post('/api/intent-os/query')
+      .set('X-IntentOS-Auth-Mode', 'user_jwt')
+      .set('Authorization', `Bearer ${SAMPLE_USER_JWT}`)
+      .set('X-Spree-Store-Id', 'store_UkLWZg9DAJ')
+      .send({ prompt: 'show me the products that are still need to processed' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.intent).toBe('investigate_orders');
+    expect(res.body.mode).toBe('filter_orders');
+    expect(res.body.filter).toBe('unfulfilled');
+    expect(res.body.orders).toHaveLength(1);
+    expect(res.body.orders[0].order_number).toBe('R1072');
   });
 });

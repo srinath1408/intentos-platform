@@ -52,6 +52,10 @@ const EnvSchema = z
     SPREE_ADMIN_TOKEN: z.string().min(1).optional(),
     SPREE_STORE_ID: z.string().min(1).optional(),
     SPREE_TIMEOUT_MS: z.coerce.number().int().min(500).max(60000).default(10000),
+    GEMINI_API_KEY: z.string().min(1).optional(),
+    LLM_MODEL: z.string().min(1).default('gemini-3.5-flash-lite'),
+    LLM_TIMEOUT_MS: z.coerce.number().int().min(500).max(15000).default(4000),
+    CONVERSATION_DB_PATH: z.string().min(1).optional(),
   })
   .refine((env) => Boolean(env.SPREE_API_KEY || env.SPREE_ADMIN_TOKEN), {
     message: 'Either SPREE_API_KEY or SPREE_ADMIN_TOKEN must be configured',

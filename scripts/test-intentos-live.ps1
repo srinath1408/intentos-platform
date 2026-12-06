@@ -1,4 +1,4 @@
-param(
+﻿param(
   [string]$EnvFile = (Join-Path $PSScriptRoot "..\intentos-backend\.env"),
   [string]$BaseUrl = "",
   [string]$UserJwt = $env:INTENTOS_TEST_USER_JWT,
@@ -383,12 +383,25 @@ Run-QueryTest -Category "Order Intelligence" -Name "Multi-shipment filter (empty
 }
 
 # 4. Intent Routing
-Run-QueryTest -Category "Routing" -Name "Order-first routing without payment terms" `
+Run-QueryTest -Category "Routing" -Name "Ambiguous order investigation asks for clarification" `
   -Prompt "Investigate order R1072." -AssertFn {
+  param($r)
+  $j = $r.Json
+  @(
+    (Assert-Check "http" ($r.StatusCode -eq 200) $r.StatusCode 200),
+    (Assert-Check "intent" ($j.intent -eq "clarification_required") $j.intent "clarification_required"),
+    (Assert-Check "status" ($j.status -eq "clarification_required") $j.status "clarification_required"),
+    (Assert-Check "code" ($j.code -eq "ambiguous_order_investigation") $j.code "ambiguous_order_investigation")
+  )
+}
+
+Run-QueryTest -Category "Routing" -Name "Explicit order lookup routing" `
+  -Prompt "Show order R1072." -AssertFn {
   param($r)
   @(
     (Assert-Check "http" ($r.StatusCode -eq 200) $r.StatusCode 200),
-    (Assert-Check "intent" ($r.Json.intent -eq "investigate_orders") $r.Json.intent "investigate_orders")
+    (Assert-Check "intent" ($r.Json.intent -eq "investigate_orders") $r.Json.intent "investigate_orders"),
+    (Assert-Check "mode" ($r.Json.mode -eq "order_lookup") $r.Json.mode "order_lookup")
   )
 }
 
@@ -500,6 +513,85 @@ if ($RestrictedUserJwt -and $StoreId) {
     -Prompt "Show me order R1072." -Status "NOT TESTED" -HttpStatus 0 -DetectedIntent "n/a" -DetectedMode "n/a" `
     -AssertionsPassed 0 -AssertionsFailed 0 `
     -ActualVsExpected "No restricted staff JWT/account configured in spree_development" -SanitizedError ""
+}
+
+# 7. Workflow Orchestration (Phase 6D)
+Run-QueryTest -Category "Workflow Orchestration" -Name "Prioritized fulfillment plan (min 5000)" `
+  -Prompt "Find unfulfilled orders worth more than ₹5,000 and prepare a prioritized fulfillment plan." -AssertFn {
+  param($r)
+  $j = $r.Json
+  $steps = if ($j -and $j.steps) { @($j.steps) } else { @() }
+  $allCompleted = ($steps.Count -eq 4 -and (@($steps | Where-Object { $_.status -eq "completed" }).Count -eq 4))
+  $opsOk = ($steps.Count -eq 4 -and
+    $steps[0].operation -eq "orders.filter_high_value_unfulfilled" -and
+    $steps[1].operation -eq "payments.verify_order_readiness" -and
+    $steps[2].operation -eq "stock.check_levels" -and
+    $steps[3].operation -eq "fulfillment.prioritize_plan")
+  $items = if ($j -and $j.result -and $j.result.plan_items) { @($j.result.plan_items) } else { @() }
+  $sortedDesc = $true
+  for ($i = 0; $i -lt $items.Count; $i++) {
+    if ($items[$i].priority_rank -ne ($i + 1)) { $sortedDesc = $false }
+    if ($items[$i].total -lt 5000) { $sortedDesc = $false }
+    if ($i -gt 0 -and $items[$i].total -gt $items[$i - 1].total) { $sortedDesc = $false }
+  }
+  $verifiedFields = ($items.Count -gt 0 -and
+    (@($items | Where-Object {
+      $_.payment_readiness -in @("paid", "unpaid_or_failed") -and
+      $_.stock_status -in @("in_stock", "insufficient_stock", "unknown")
+    }).Count -eq $items.Count))
+  @(
+    (Assert-Check "http" ($r.StatusCode -eq 200) $r.StatusCode 200),
+    (Assert-Check "intent" ($j.intent -eq "execute_workflow") $j.intent "execute_workflow"),
+    (Assert-Check "workflow_type" ($j.workflow_type -eq "prioritized_fulfillment_plan") $j.workflow_type "prioritized_fulfillment_plan"),
+    (Assert-Check "run_id" ([bool]($j.workflow_run_id -and $j.workflow_run_id.StartsWith("wf_"))) $j.workflow_run_id "wf_*"),
+    (Assert-Check "status" ($j.status -eq "completed") $j.status "completed"),
+    (Assert-Check "steps_completed" $allCompleted $steps.Count 4),
+    (Assert-Check "step_ops" $opsOk ($steps | ForEach-Object { $_.operation } | Out-String).Trim() "4 expected ops"),
+    (Assert-Check "plan_items_gt_0" ($items.Count -gt 0) $items.Count ">0"),
+    (Assert-Check "deterministic_order" $sortedDesc $sortedDesc $true),
+    (Assert-Check "verified_payment_and_stock" $verifiedFields $verifiedFields $true)
+  )
+}
+
+# 8. Service-Mode Scope Restrictions
+$serviceHeaders = @{
+  "X-IntentOS-Auth-Mode" = "service"
+  "Authorization"        = "Bearer $serviceToken"
+}
+
+Run-QueryTest -Category "Service Scope" -Name "Service mode allows Product Intelligence" `
+  -Prompt "Compare the three best-selling products this month." -Headers $serviceHeaders -AssertFn {
+  param($r)
+  $j = $r.Json
+  @(
+    (Assert-Check "http" ($r.StatusCode -eq 200) $r.StatusCode 200),
+    (Assert-Check "intent" ($j.intent -eq "compare_top_products") $j.intent "compare_top_products"),
+    (Assert-Check "rbac_propagated" ($j.authorization_context.per_user_rbac_propagated -eq $false) $j.authorization_context.per_user_rbac_propagated $false)
+  )
+}
+
+Run-QueryTest -Category "Service Scope" -Name "Service mode restricts Order Intelligence (403)" `
+  -Prompt "Show me order R1072." -Headers $serviceHeaders -AssertFn {
+  param($r)
+  @(
+    (Assert-Check "http" ($r.StatusCode -eq 403) $r.StatusCode 403)
+  )
+}
+
+Run-QueryTest -Category "Service Scope" -Name "Service mode restricts Payment Investigation (403)" `
+  -Prompt "Investigate payment on order R1072." -Headers $serviceHeaders -AssertFn {
+  param($r)
+  @(
+    (Assert-Check "http" ($r.StatusCode -eq 403) $r.StatusCode 403)
+  )
+}
+
+Run-QueryTest -Category "Service Scope" -Name "Service mode restricts Workflow Fulfillment Plan (403)" `
+  -Prompt "Find unfulfilled orders worth more than ₹5,000 and prepare a prioritized fulfillment plan." -Headers $serviceHeaders -AssertFn {
+  param($r)
+  @(
+    (Assert-Check "http" ($r.StatusCode -eq 403) $r.StatusCode 403)
+  )
 }
 
 # Report Table

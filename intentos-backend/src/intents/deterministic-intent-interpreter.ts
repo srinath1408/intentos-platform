@@ -1,12 +1,21 @@
 import { UnsupportedIntentError } from '../config/env.js';
 import { IntentInterpreter } from './intent-interpreter.js';
 import {
+  ClarificationAction,
+  ClarificationActionSchema,
+} from './schemas/clarification.schema.js';
+import {
   ALLOWED_TIME_PRESETS,
   CompareTopProductsActionSchema,
   ProductSortBy,
   SortDirection,
   TimePreset,
 } from './schemas/compare-top-products.schema.js';
+import {
+  buildPrioritizedFulfillmentPlanSteps,
+  ExecuteWorkflowAction,
+  ExecuteWorkflowActionSchema,
+} from './schemas/execute-workflow.schema.js';
 import {
   IntentAction,
 } from './schemas/intent-action.js';
@@ -48,9 +57,18 @@ const PAYMENT_SIGNAL_PATTERN =
   /\b(payments?|payment\s+attempts?|payment\s+failures?|failed\s+payments?|retried|retries|voided|gateway|response\s+codes?|avs|cvv|unpaid)\b/i;
 
 const ORDER_SIGNAL_PATTERN =
-  /\b(orders?|fulfillments?|fulfilled|unfulfilled|shipments?|shipped|tracking|line[- ]items?|awaiting\s+shipment|canceled|cancelled)\b/i;
+  /\b(orders?|fulfillments?|fulfilled|unfulfilled|shipments?|shipped|tracking|line[- ]items?|awaiting\s+shipment|waiting\s+to\s+be\s+shipped|waiting\s+for\s+shipment|have(?:n't|\s+not)\s+been\s+fulfilled|not\s+(?:yet\s+)?fulfilled|pending\s+processing|need(?:s)?\s+to\s+(?:be\s+)?process(?:ed)?|still\s+need\s+to\s+process(?:ed)?|not\s+(?:yet\s+)?processed|canceled|cancelled)\b/i;
 
 const ORDER_ID_IN_PROMPT_PATTERN = /\b(R\d+|or_[A-Za-z0-9]+)\b/i;
+
+const EXPLICIT_ORDER_DETAIL_PATTERN =
+  /\b(show|get|view|fetch|find|lookup|look\s+up|details?|status|fulfillment|fulfillments|shipping|shipment|shipments|tracking|line[- ]items?|items?|where\s+is)\b/i;
+
+const AMBIGUOUS_INVESTIGATION_VERB_PATTERN =
+  /\b(investigate|check|inspect|analyze|analyse|review|examine|look\s+into)\b/i;
+
+const PRODUCT_CRITERION_PATTERN =
+  /\b(revenue|sales|units(?:\s+sold)?|quantity|quantities|price|priced|cheapest|priciest|expensive|best[- ]?selling|top[- ]?selling|selling|performing|performance|popular|top|first|best|worst|most|fewest|least|highest|lowest|bottom)\b/i;
 
 const UNSUPPORTED_ORDER_REF_PATTERN = /\border\b\s*(?:#|:|\s)\s*([A-Za-z0-9_-]+)/i;
 
@@ -74,9 +92,24 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
       throw this.unsupportedError();
     }
 
+    if (
+      /\b(?:prioritized\s+fulfillment\s+plan|fulfillment\s+plan|prioritize\s+(?:unfulfilled\s+)?orders)\b/i.test(
+        normalized
+      )
+    ) {
+      return this.interpretWorkflow(normalized);
+    }
+
     if (ORDER_ID_IN_PROMPT_PATTERN.test(normalized)) {
       if (PAYMENT_SIGNAL_PATTERN.test(normalized)) {
         return this.interpretPaymentInvestigation(normalized);
+      }
+      const orderId = normalized.match(ORDER_ID_IN_PROMPT_PATTERN)?.[1] ?? 'R1072';
+      if (
+        !EXPLICIT_ORDER_DETAIL_PATTERN.test(normalized) &&
+        AMBIGUOUS_INVESTIGATION_VERB_PATTERN.test(normalized)
+      ) {
+        return this.buildOrderInvestigationClarification(orderId);
       }
       return this.interpretOrderInvestigation(normalized);
     }
@@ -89,7 +122,23 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
       return this.interpretOrderInvestigation(normalized);
     }
 
-    if (!PRODUCT_ENTITY_PATTERN.test(normalized) || !PRODUCT_SIGNAL_PATTERN.test(normalized)) {
+    if (PRODUCT_ENTITY_PATTERN.test(normalized)) {
+      if (PRODUCT_SIGNAL_PATTERN.test(normalized)) {
+        if (!PRODUCT_CRITERION_PATTERN.test(normalized)) {
+          return this.buildProductComparisonClarification();
+        }
+      } else if (
+        /\b(summary|summarize|overview|report)\b/i.test(normalized) &&
+        !UNSUPPORTED_TIME_PATTERNS.some((p) => p.test(normalized))
+      ) {
+        return this.buildProductComparisonClarification();
+      } else {
+        throw this.unsupportedError();
+      }
+    } else {
+      if (/\b(summary|summarize|overview|report)\b/i.test(normalized) && !UNSUPPORTED_TIME_PATTERNS.some((p) => p.test(normalized))) {
+        return this.buildAmbiguousDomainClarification();
+      }
       throw this.unsupportedError();
     }
 
@@ -101,7 +150,6 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
       intent: 'compare_top_products',
       limit,
       timePreset,
-      currency: 'INR',
       metrics: ['revenue', 'units_sold', 'price'],
       sortBy,
       sortDirection,
@@ -127,7 +175,6 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
         intent: 'investigate_payments',
         mode: 'order_lookup',
         orderIdentifier: explicitOrderMatch[1],
-        currency: 'INR',
       });
       if (!parsed.success) {
         throw new UnsupportedIntentError('Invalid order identifier for payment investigation', {
@@ -160,7 +207,6 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
           intent: 'investigate_payments' as const,
           mode: 'summary' as const,
           timePreset,
-          currency: 'INR' as const,
         }
       : {
           intent: 'investigate_payments' as const,
@@ -168,7 +214,6 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
           timePreset,
           limit: this.extractPaymentLimit(text),
           includeVoidedCanceled: true,
-          currency: 'INR' as const,
         };
 
     const parsed = InvestigatePaymentsActionSchema.safeParse(candidate);
@@ -182,6 +227,35 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
     return parsed.data;
   }
 
+  private interpretWorkflow(text: string): ExecuteWorkflowAction {
+    const timePreset = this.extractTimePreset(text);
+    const thresholdMatch = text.match(
+      /\b(?:worth\s+more\s+than|more\s+than|over|above|at\s+least|>=?)\s*(?:inr|rs\.?|[^\da-zA-Z\s]{1,3})?\s*([\d,]+(?:\.\d+)?)/i
+    );
+    const minOrderTotal = thresholdMatch?.[1]
+      ? Number.parseFloat(thresholdMatch[1].replace(/,/g, ''))
+      : 0;
+
+    const parsed = ExecuteWorkflowActionSchema.safeParse({
+      intent: 'execute_workflow',
+      workflowType: 'prioritized_fulfillment_plan',
+      minOrderTotal: Number.isFinite(minOrderTotal) ? minOrderTotal : 0,
+      timePreset,
+      steps: buildPrioritizedFulfillmentPlanSteps(
+        Number.isFinite(minOrderTotal) ? minOrderTotal : 0,
+        timePreset
+      ),
+    });
+
+    if (!parsed.success) {
+      throw new UnsupportedIntentError('Parsed workflow action failed schema validation', {
+        issues: parsed.error.issues,
+      });
+    }
+
+    return parsed.data;
+  }
+
   private interpretOrderInvestigation(text: string): InvestigateOrdersAction {
     const explicitOrderMatch = text.match(ORDER_ID_IN_PROMPT_PATTERN);
     if (explicitOrderMatch?.[1]) {
@@ -189,7 +263,6 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
         intent: 'investigate_orders',
         mode: 'order_lookup',
         orderIdentifier: explicitOrderMatch[1],
-        currency: 'INR',
       });
       if (!parsed.success) {
         throw new UnsupportedIntentError('Invalid order identifier for order investigation', {
@@ -221,7 +294,6 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
         filter,
         timePreset,
         limit: this.extractPaymentLimit(text),
-        currency: 'INR',
       });
       if (!parsed.success) {
         throw new UnsupportedIntentError('Parsed order filter action failed schema validation', {
@@ -242,7 +314,6 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
         intent: 'investigate_orders',
         mode: 'order_summary',
         timePreset,
-        currency: 'INR',
       });
       if (!parsed.success) {
         throw new UnsupportedIntentError('Parsed order summary action failed schema validation', {
@@ -263,10 +334,18 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
     if (/\b(canceled|cancelled)\b/i.test(text)) {
       return 'canceled';
     }
-    if (/\b(awaiting\s+shipment|ready\s+to\s+ship|pending\s+shipment|awaiting\s+fulfillment)\b/i.test(text)) {
+    if (
+      /\b(awaiting\s+shipment|ready\s+to\s+ship|pending\s+shipment|awaiting\s+fulfillment|waiting\s+to\s+be\s+shipped|waiting\s+for\s+shipment)\b/i.test(
+        text
+      )
+    ) {
       return 'awaiting_shipment';
     }
-    if (/\b(unfulfilled|not\s+(?:yet\s+)?fulfilled|incomplete\s+fulfillment)\b/i.test(text)) {
+    if (
+      /\b(unfulfilled|not\s+(?:yet\s+)?fulfilled|have(?:n't|\s+not)\s+been\s+fulfilled(?:\s+yet)?|incomplete\s+fulfillment|pending\s+processing|need(?:s)?\s+to\s+(?:be\s+)?process(?:ed)?|still\s+need\s+to\s+process(?:ed)?|not\s+(?:yet\s+)?processed)\b/i.test(
+        text
+      )
+    ) {
       return 'unfulfilled';
     }
     return null;
@@ -279,6 +358,112 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
       if (value >= 1 && value <= 50) return value;
     }
     return 20;
+  }
+
+  private buildOrderInvestigationClarification(orderId: string): ClarificationAction {
+    return ClarificationActionSchema.parse({
+      intent: 'clarification_required',
+      status: 'clarification_required',
+      code: 'ambiguous_order_investigation',
+      question: `Do you want to view order details and fulfillment status for ${orderId}, or investigate its payment attempts and failures?`,
+      missing_fields: ['investigation_scope'],
+      possible_interpretations: [
+        {
+          intent: 'investigate_orders',
+          label: 'Order Details & Fulfillment',
+          description: `Inspect order ${orderId} status, line items, and fulfillment/tracking details.`,
+          example_prompt: `Show order ${orderId}.`,
+        },
+        {
+          intent: 'investigate_payments',
+          label: 'Payment Investigation',
+          description: `Inspect payment attempts, retries, failures, and gateway diagnostics for order ${orderId}.`,
+          example_prompt: `Investigate payment attempts for order ${orderId}.`,
+        },
+      ],
+      suggested_prompts: [
+        `Show order ${orderId}.`,
+        `Investigate payment attempts for order ${orderId}.`,
+      ],
+    });
+  }
+
+  private buildProductComparisonClarification(): ClarificationAction {
+    return ClarificationActionSchema.parse({
+      intent: 'clarification_required',
+      status: 'clarification_required',
+      code: 'missing_product_comparison_criterion',
+      question:
+        'Which criterion should I use to compare products: revenue, units sold, price, or overall best-selling performance?',
+      missing_fields: ['ranking_criterion'],
+      possible_interpretations: [
+        {
+          intent: 'compare_top_products',
+          label: 'Best-Selling Performance (Weighted)',
+          description: 'Rank products by weighted net revenue and units sold.',
+          example_prompt: 'Compare best-selling products this month.',
+        },
+        {
+          intent: 'compare_top_products',
+          label: 'By Revenue',
+          description: 'Rank products by refund-aware net sales revenue.',
+          example_prompt: 'Compare top products by revenue this month.',
+        },
+        {
+          intent: 'compare_top_products',
+          label: 'By Units Sold',
+          description: 'Rank products by total units sold.',
+          example_prompt: 'Compare products by units sold this month.',
+        },
+        {
+          intent: 'compare_top_products',
+          label: 'By Retail Price',
+          description: 'Compare products by current retail price.',
+          example_prompt: 'Compare the most expensive products.',
+        },
+      ],
+      suggested_prompts: [
+        'Compare best-selling products this month.',
+        'Compare top 3 products by revenue this month.',
+        'Which products sold the most units this month?',
+      ],
+    });
+  }
+
+  private buildAmbiguousDomainClarification(): ClarificationAction {
+    return ClarificationActionSchema.parse({
+      intent: 'clarification_required',
+      status: 'clarification_required',
+      code: 'ambiguous_intent',
+      question:
+        'Would you like an order activity summary, a payment outcomes summary, or a top products comparison?',
+      missing_fields: ['domain'],
+      possible_interpretations: [
+        {
+          intent: 'investigate_orders',
+          label: 'Order Activity Summary',
+          description: 'Summarize order counts, fulfillment status, and totals.',
+          example_prompt: "Summarize this month's order activity.",
+        },
+        {
+          intent: 'investigate_payments',
+          label: 'Payment Outcomes Summary',
+          description: 'Summarize payment attempts, recoveries, and failures.',
+          example_prompt: 'Summarize payment outcomes this month.',
+        },
+        {
+          intent: 'compare_top_products',
+          label: 'Product Comparison',
+          description: 'Compare best-selling products by revenue and units sold.',
+          example_prompt: 'Compare best-selling products this month.',
+        },
+      ],
+      suggested_prompts: [
+        "Summarize this month's order activity.",
+        'Summarize payment outcomes this month.',
+        'Compare best-selling products this month.',
+      ],
+    });
   }
 
   private unsupportedError(): UnsupportedIntentError {

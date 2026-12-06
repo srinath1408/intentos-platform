@@ -12,7 +12,7 @@ export const ALLOWED_TIME_PRESETS = [
   'year_to_date',
 ] as const;
 
-export const ALLOWED_CURRENCIES = ['INR'] as const;
+export const CurrencyCodeSchema = z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/).optional();
 export const ALLOWED_RANKING_METRICS = ['revenue', 'units_sold', 'price'] as const;
 export const ALLOWED_SORT_BY = ['weighted_score', 'revenue', 'units_sold', 'price'] as const;
 export const ALLOWED_SORT_DIRECTIONS = ['desc', 'asc'] as const;
@@ -21,7 +21,7 @@ export const CompareTopProductsActionSchema = z.object({
   intent: z.literal('compare_top_products'),
   limit: z.number().int().min(1).max(20).default(3),
   timePreset: z.enum(ALLOWED_TIME_PRESETS).default('month_to_date'),
-  currency: z.enum(ALLOWED_CURRENCIES).default('INR'),
+  currency: CurrencyCodeSchema,
   metrics: z.array(z.enum(ALLOWED_RANKING_METRICS)).min(1).default(['revenue', 'units_sold', 'price']),
   sortBy: z.enum(ALLOWED_SORT_BY).default('weighted_score'),
   sortDirection: z.enum(ALLOWED_SORT_DIRECTIONS).default('desc'),

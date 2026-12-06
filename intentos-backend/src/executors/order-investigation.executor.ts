@@ -1,5 +1,12 @@
 import { SpreeClient, SpreeRequestAuth } from '../clients/spree-client.js';
-import { TimePreset } from '../intents/schemas/compare-top-products.schema.js';
+import {
+  parseMoney,
+  resolveStoreCurrency,
+  roundCurrency,
+  summarizeOrderCurrencies,
+} from '../domain/money.js';
+import { scanOrders } from '../domain/order-scanner.js';
+import { normalizeStoreTimezone, resolveDateRange } from '../domain/time-range.js';
 import { InvestigateOrdersAction } from '../intents/schemas/investigate-orders.schema.js';
 import { IntentOsAuthContext } from '../middleware/auth.js';
 import {
@@ -11,70 +18,6 @@ import {
   SanitizedOrderLineItem,
 } from '../types/intent.js';
 import { SpreeFulfillment, SpreeLineItem, SpreeOrder, SpreeStore } from '../types/spree.js';
-
-const MAX_ORDER_PAGES = 5;
-const ORDERS_PAGE_LIMIT = 50;
-const MAX_ORDERS_SCANNED = MAX_ORDER_PAGES * ORDERS_PAGE_LIMIT;
-
-function parseMoney(value: string | number | undefined | null): number {
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? value : 0;
-  }
-  if (typeof value === 'string') {
-    const parsed = Number.parseFloat(value);
-    return Number.isFinite(parsed) ? parsed : 0;
-  }
-  return 0;
-}
-
-function resolveDateRange(preset: TimePreset, now: Date = new Date()): { since: string; until: string } {
-  const end = new Date(now);
-  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0));
-
-  switch (preset) {
-    case 'today':
-      break;
-    case 'yesterday': {
-      start.setUTCDate(start.getUTCDate() - 1);
-      const yEnd = new Date(start);
-      yEnd.setUTCHours(23, 59, 59, 999);
-      return { since: start.toISOString(), until: yEnd.toISOString() };
-    }
-    case 'last_7_days':
-      start.setUTCDate(start.getUTCDate() - 6);
-      break;
-    case 'week_to_date': {
-      const day = start.getUTCDay();
-      const diffToMonday = day === 0 ? 6 : day - 1;
-      start.setUTCDate(start.getUTCDate() - diffToMonday);
-      break;
-    }
-    case 'month_to_date':
-      start.setUTCDate(1);
-      break;
-    case 'last_month': {
-      const firstOfThisMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));
-      const lastOfPrevMonth = new Date(firstOfThisMonth.getTime() - 1);
-      const firstOfPrevMonth = new Date(
-        Date.UTC(lastOfPrevMonth.getUTCFullYear(), lastOfPrevMonth.getUTCMonth(), 1, 0, 0, 0, 0)
-      );
-      return { since: firstOfPrevMonth.toISOString(), until: lastOfPrevMonth.toISOString() };
-    }
-    case 'last_30_days':
-      start.setUTCDate(start.getUTCDate() - 29);
-      break;
-    case 'quarter_to_date': {
-      const quarterStartMonth = Math.floor(now.getUTCMonth() / 3) * 3;
-      start.setUTCMonth(quarterStartMonth, 1);
-      break;
-    }
-    case 'year_to_date':
-      start.setUTCMonth(0, 1);
-      break;
-  }
-
-  return { since: start.toISOString(), until: end.toISOString() };
-}
 
 function sanitizeLineItem(item: SpreeLineItem): SanitizedOrderLineItem {
   return {
@@ -130,8 +73,8 @@ export class OrderInvestigationExecutor {
   ): Promise<OrderIntelligenceResponse> {
     const spreeAuth = this.toSpreeAuth(authContext);
     const store = verifiedStore ?? (await this.spreeClient.getStore(spreeAuth));
-    const timezone = store.timezone ?? 'UTC';
-    const fallbackCurrency = store.default_currency || action.currency;
+    const timezone = normalizeStoreTimezone(store.timezone);
+    const fallbackCurrency = resolveStoreCurrency(store);
 
     const authMeta = {
       spree_auth_mode: authContext.mode === 'user_jwt' ? ('user_jwt' as const) : this.spreeClient.authMode,
@@ -226,10 +169,17 @@ export class OrderInvestigationExecutor {
     const q = this.buildFilterRansack(action.filter, since, until);
     const { orders: scannedOrders, coverage } = await this.fetchOrdersInRange(spreeAuth, q);
     const sanitizedScanned = scannedOrders.map((o) => sanitizeOrder(o));
-    const filteredOrders =
+    let filteredOrders =
       action.filter === 'multi_shipment'
         ? sanitizedScanned.filter((o) => o.fulfillments.length > 1)
         : sanitizedScanned;
+
+    if (action.minTotal !== undefined) {
+      filteredOrders = filteredOrders.filter((o) => o.total >= action.minTotal!);
+    }
+    if (action.maxTotal !== undefined) {
+      filteredOrders = filteredOrders.filter((o) => o.total <= action.maxTotal!);
+    }
 
     const displayedOrders = filteredOrders.slice(0, action.limit);
     const summary = this.computeSummary(filteredOrders);
@@ -237,6 +187,14 @@ export class OrderInvestigationExecutor {
       filteredOrders,
       fallbackCurrency
     );
+
+    const amountConstraints: string[] = [];
+    if (action.minTotal !== undefined) {
+      amountConstraints.push(`total >= ${action.minTotal}`);
+    }
+    if (action.maxTotal !== undefined) {
+      amountConstraints.push(`total <= ${action.maxTotal}`);
+    }
 
     const limitations = [
       'Uses Admin API v3 order records. Customer PII and payment-attempt details are excluded.',
@@ -263,7 +221,7 @@ export class OrderInvestigationExecutor {
       summary,
       orders: displayedOrders,
       explanation: [
-        `Matched ${filteredOrders.length} order(s) for filter "${action.filter}" across ${coverage.orders_scanned} scanned order(s) (${action.timePreset}).`,
+        `Matched ${filteredOrders.length} order(s) for filter "${action.filter}"${amountConstraints.length > 0 ? ` (${amountConstraints.join(', ')})` : ''} across ${coverage.orders_scanned} scanned order(s) (${action.timePreset}).`,
         ...(coverage.coverage_warning ? [coverage.coverage_warning] : []),
       ],
       limitations,
@@ -301,47 +259,11 @@ export class OrderInvestigationExecutor {
     auth: SpreeRequestAuth,
     q: Record<string, string | number | boolean | Array<string | number>>
   ): Promise<{ orders: SpreeOrder[]; coverage: PaymentInvestigationCoverage }> {
-    const collected: SpreeOrder[] = [];
-    let truncated = false;
-    let totalMatching: number | null = null;
-
-    for (let page = 1; page <= MAX_ORDER_PAGES; page += 1) {
-      const response = await this.spreeClient.listOrders(auth, {
-        page,
-        limit: ORDERS_PAGE_LIMIT,
-        sort: '-created_at',
-        expand: ['items', 'fulfillments'],
-        q,
-      });
-      collected.push(...response.data);
-      if (typeof response.meta?.count === 'number') {
-        totalMatching = response.meta.count;
-      }
-
-      const totalPages = response.meta?.pages;
-      const hasMore = totalPages !== undefined ? page < totalPages : response.data.length === ORDERS_PAGE_LIMIT;
-      if (!hasMore || response.data.length === 0) {
-        break;
-      }
-      if (page === MAX_ORDER_PAGES && hasMore) {
-        truncated = true;
-      }
-    }
-
-    const coverageWarning = truncated
-      ? `Results truncated: scanned ${collected.length}${totalMatching !== null ? ` of ${totalMatching}` : ''} matching orders (maximum scan cap: ${MAX_ORDERS_SCANNED}).`
-      : null;
-
-    return {
-      orders: collected,
-      coverage: {
-        truncated,
-        orders_scanned: collected.length,
-        maximum_orders: MAX_ORDERS_SCANNED,
-        total_matching_orders: totalMatching,
-        coverage_warning: coverageWarning,
-      },
-    };
+    return scanOrders(this.spreeClient, auth, {
+      expand: ['items', 'fulfillments'],
+      sort: '-created_at',
+      q,
+    });
   }
 
   private computeSummary(orders: SanitizedOrderDetail[]) {
@@ -366,7 +288,7 @@ export class OrderInvestigationExecutor {
 
       const existing = currencyMap.get(order.currency) ?? { order_count: 0, total_amount: 0 };
       existing.order_count += 1;
-      existing.total_amount = Math.round((existing.total_amount + order.total + Number.EPSILON) * 100) / 100;
+      existing.total_amount = roundCurrency(existing.total_amount + order.total, 2);
       currencyMap.set(order.currency, existing);
     }
 
@@ -394,27 +316,12 @@ export class OrderInvestigationExecutor {
     orders: SanitizedOrderDetail[],
     fallbackCurrency: string
   ): { currency: string; currenciesPresent: string[]; currencyLimitation: string | null } {
-    const distinct = Array.from(new Set(orders.map((o) => o.currency).filter(Boolean)));
-    if (distinct.length === 0) {
-      return {
-        currency: fallbackCurrency,
-        currenciesPresent: [fallbackCurrency],
-        currencyLimitation: null,
-      };
-    }
-    const firstCurrency = distinct[0];
-    if (distinct.length === 1 && firstCurrency) {
-      return {
-        currency: firstCurrency,
-        currenciesPresent: distinct,
-        currencyLimitation: null,
-      };
-    }
-    return {
-      currency: 'MIXED',
-      currenciesPresent: distinct,
-      currencyLimitation: `Multiple currencies detected (${distinct.join(', ')}). Totals are reported separately per currency and never aggregated across currencies.`,
-    };
+    return summarizeOrderCurrencies(
+      orders.map((o) => o.currency),
+      fallbackCurrency,
+      (distinct) =>
+        `Multiple currencies detected (${distinct.join(', ')}). Totals are reported separately per currency and never aggregated across currencies.`
+    );
   }
 
   private toSpreeAuth(authContext: IntentOsAuthContext): SpreeRequestAuth {

@@ -2,6 +2,8 @@ import { SpreeApiError } from '../config/env.js';
 import {
   SpreeFulfillmentListResponse,
   SpreeFulfillmentListResponseSchema,
+  SpreeMe,
+  SpreeMeSchema,
   SpreeOrder,
   SpreeOrderListResponse,
   SpreeOrderListResponseSchema,
@@ -11,6 +13,8 @@ import {
   SpreeReportingQueryRequest,
   SpreeReportingResponse,
   SpreeReportingResponseSchema,
+  SpreeStockLevelListResponse,
+  SpreeStockLevelListResponseSchema,
   SpreeStore,
   SpreeStoreSchema,
 } from '../types/spree.js';
@@ -21,12 +25,14 @@ export interface ListOrdersParams {
   sort?: string;
   expand?: string[];
   q?: Record<string, string | number | boolean | Array<string | number>>;
+  signal?: AbortSignal;
 }
 
 export interface ListOrderPaymentsParams {
   page?: number;
   limit?: number;
   expand?: string[];
+  signal?: AbortSignal;
 }
 
 export type SpreeRequestAuth =
@@ -80,6 +86,17 @@ export class SpreeClient {
     return parsed.data;
   }
 
+  async getMe(auth: SpreeRequestAuth = { mode: 'service' }): Promise<SpreeMe> {
+    const data = await this.requestJson('GET', '/api/v3/admin/me', undefined, auth);
+    const parsed = SpreeMeSchema.safeParse(data);
+    if (!parsed.success) {
+      throw new SpreeApiError(502, 'Invalid admin profile payload returned by Spree Admin API', {
+        issues: parsed.error.issues,
+      });
+    }
+    return parsed.data;
+  }
+
   async queryReporting(
     body: SpreeReportingQueryRequest,
     storeIdOverride?: string,
@@ -104,7 +121,7 @@ export class SpreeClient {
       q: params.q,
     });
     const path = query ? `/api/v3/admin/orders?${query}` : '/api/v3/admin/orders';
-    const data = await this.requestJson('GET', path, undefined, auth);
+    const data = await this.requestJson('GET', path, undefined, auth, undefined, params.signal);
     const parsed = SpreeOrderListResponseSchema.safeParse(data);
     if (!parsed.success) {
       throw new SpreeApiError(502, 'Invalid orders payload returned by Spree Admin API', {
@@ -159,7 +176,7 @@ export class SpreeClient {
     });
     const basePath = `/api/v3/admin/orders/${encodeURIComponent(orderId.trim())}/payments`;
     const path = query ? `${basePath}?${query}` : basePath;
-    const data = await this.requestJson('GET', path, undefined, auth);
+    const data = await this.requestJson('GET', path, undefined, auth, undefined, params.signal);
     const parsed = SpreePaymentListResponseSchema.safeParse(data);
     if (!parsed.success) {
       throw new SpreeApiError(502, 'Invalid payments payload returned by Spree Admin API', {
@@ -181,10 +198,29 @@ export class SpreeClient {
     });
     const basePath = `/api/v3/admin/orders/${encodeURIComponent(orderId.trim())}/fulfillments`;
     const path = query ? `${basePath}?${query}` : basePath;
-    const data = await this.requestJson('GET', path, undefined, auth);
+    const data = await this.requestJson('GET', path, undefined, auth, undefined, params.signal);
     const parsed = SpreeFulfillmentListResponseSchema.safeParse(data);
     if (!parsed.success) {
       throw new SpreeApiError(502, 'Invalid fulfillments payload returned by Spree Admin API', {
+        issues: parsed.error.issues,
+      });
+    }
+    return parsed.data;
+  }
+
+  async listStockLevels(auth: SpreeRequestAuth, params: ListOrdersParams = {}): Promise<SpreeStockLevelListResponse> {
+    const query = this.buildQueryString({
+      page: params.page,
+      limit: params.limit,
+      sort: params.sort,
+      expand: params.expand,
+      q: params.q,
+    });
+    const path = query ? `/api/v3/admin/stock_levels?${query}` : '/api/v3/admin/stock_levels';
+    const data = await this.requestJson('GET', path, undefined, auth, undefined, params.signal);
+    const parsed = SpreeStockLevelListResponseSchema.safeParse(data);
+    if (!parsed.success) {
+      throw new SpreeApiError(502, 'Invalid stock_levels payload returned by Spree Admin API', {
         issues: parsed.error.issues,
       });
     }
@@ -251,9 +287,16 @@ export class SpreeClient {
     path: string,
     body: unknown,
     auth: SpreeRequestAuth,
-    storeIdOverride?: string
+    storeIdOverride?: string,
+    externalSignal?: AbortSignal
   ): Promise<unknown> {
+    if (externalSignal?.aborted) {
+      throw new SpreeApiError(504, 'Workflow execution deadline exceeded');
+    }
+
     const url = `${this.baseUrl}${path}`;
+    const timeoutSignal = AbortSignal.timeout(this.timeoutMs);
+    const combinedSignal = externalSignal ? AbortSignal.any([timeoutSignal, externalSignal]) : timeoutSignal;
     let response: Response;
 
     try {
@@ -261,10 +304,13 @@ export class SpreeClient {
         method,
         headers: this.buildHeaders(auth, storeIdOverride),
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: combinedSignal,
       });
     } catch (error) {
-      const isTimeout = error instanceof Error && error.name === 'TimeoutError';
+      if (externalSignal?.aborted) {
+        throw new SpreeApiError(504, 'Workflow execution deadline exceeded');
+      }
+      const isTimeout = error instanceof Error && (error.name === 'TimeoutError' || timeoutSignal.aborted);
       throw new SpreeApiError(
         isTimeout ? 504 : 502,
         isTimeout

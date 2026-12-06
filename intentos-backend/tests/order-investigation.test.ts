@@ -88,21 +88,18 @@ describe('Phase 5B Order Intelligence', () => {
         intent: 'investigate_orders',
         mode: 'order_lookup',
         orderIdentifier: 'R1072',
-        currency: 'INR',
       });
 
       expect(interpreter.interpret('Where is order R1066 in the fulfillment process?')).toEqual({
         intent: 'investigate_orders',
         mode: 'order_lookup',
         orderIdentifier: 'R1066',
-        currency: 'INR',
       });
 
       expect(interpreter.interpret('Investigate failed payment on order R1072')).toEqual({
         intent: 'investigate_payments',
         mode: 'order_lookup',
         orderIdentifier: 'R1072',
-        currency: 'INR',
       });
     });
 
@@ -137,6 +134,35 @@ describe('Phase 5B Order Intelligence', () => {
         mode: 'order_summary',
         timePreset: 'month_to_date',
       });
+    });
+
+    it('routes natural-language order-processing and fulfillment variations accurately without product false positives', () => {
+      const unfulfilledPrompts = [
+        'show me the products that are still need to processed',
+        'Show me orders that still need to be processed.',
+        'Which orders are pending processing?',
+        'Show all unfulfilled orders.',
+        "Find orders that haven't been fulfilled yet.",
+      ];
+      for (const p of unfulfilledPrompts) {
+        expect(interpreter.interpret(p)).toMatchObject({
+          intent: 'investigate_orders',
+          mode: 'filter_orders',
+          filter: 'unfulfilled',
+        });
+      }
+
+      const awaitingShipmentPrompts = [
+        'Which orders are awaiting shipment?',
+        'Show me the orders waiting to be shipped.',
+      ];
+      for (const p of awaitingShipmentPrompts) {
+        expect(interpreter.interpret(p)).toMatchObject({
+          intent: 'investigate_orders',
+          mode: 'filter_orders',
+          filter: 'awaiting_shipment',
+        });
+      }
     });
 
     it('rejects order mutations (ship, fulfill, deliver, cancel, refund, delete, update) and ambiguous prompts', () => {
@@ -292,6 +318,7 @@ describe('Phase 5B Order Intelligence', () => {
       const fetchMock = vi
         .fn()
         .mockResolvedValueOnce(jsonResponse(200, STORE_FIXTURE))
+        .mockResolvedValueOnce(jsonResponse(200, { user: { id: 'adm_test_1' }, permission_keys: ['read_orders'] }))
         .mockResolvedValueOnce(jsonResponse(200, { data: [makeOrder()] }))
         .mockResolvedValueOnce(jsonResponse(403, { error: 'Forbidden' }))
         .mockResolvedValueOnce(jsonResponse(401, { error: 'Unauthorized' }));

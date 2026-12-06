@@ -1,0 +1,43 @@
+diff --git a/node_modules/@spree/dashboard-core/src/lib/developer-inspector.ts b/node_modules/@spree/dashboard-core/src/lib/developer-inspector.ts
+index 3156329..e72e7db 100644
+--- a/node_modules/@spree/dashboard-core/src/lib/developer-inspector.ts
++++ b/node_modules/@spree/dashboard-core/src/lib/developer-inspector.ts
+@@ -37,6 +37,7 @@ export interface DeveloperInspectorEntry {
+   /** The API error code (`record_not_found`), or the network error's name. */
+   errorCode?: string
+   errorMessage?: string
++  willRetry?: boolean
+ }
+ 
+ export function isFailedEntry(entry: DeveloperInspectorEntry): boolean {
+@@ -123,6 +124,7 @@ export function recordRequest(event: RequestCompleteEvent): void {
+     requestHeaders: redactHeaders(event.requestHeaders),
+     requestBody: redactBody(event.requestBody),
+     responseBody: redactBody(event.responseBody),
++    ...(event.willRetry === undefined ? {} : { willRetry: event.willRetry }),
+   }
+   if (error) {
+     entry.errorCode = String(error.code ?? error.name ?? 'error')
+diff --git a/node_modules/@spree/dashboard-core/src/providers/developer-inspector-provider.tsx b/node_modules/@spree/dashboard-core/src/providers/developer-inspector-provider.tsx
+index 5a6a212..f4f1d2a 100644
+--- a/node_modules/@spree/dashboard-core/src/providers/developer-inspector-provider.tsx
++++ b/node_modules/@spree/dashboard-core/src/providers/developer-inspector-provider.tsx
+@@ -115,7 +115,17 @@ function useServerErrorToast(sendFeedback?: (kind?: 'bug') => void) {
+       const entries = getDeveloperInspectorEntries()
+       const fresh = entries.filter((entry) => entry.id > seen)
+       seen = entries[0]?.id ?? seen
+-      const failure = fresh.find((entry) => entry.status !== null && entry.status >= 500)
++      const failure = fresh.find(
++        (entry) =>
++          entry.status !== null &&
++          entry.status >= 500 &&
++          entry.willRetry !== true &&
++          !(
++            entry.method === 'GET' &&
++            (entry.path.endsWith('/intent-os/conversations') ||
++              entry.path.includes('/intent-os/conversations?'))
++          )
++      )
+       if (!failure || Date.now() - toastedAt < SERVER_ERROR_TOAST_INTERVAL_MS) return
+ 
+       toastedAt = Date.now()

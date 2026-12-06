@@ -10,6 +10,21 @@ export const SpreeStoreSchema = z.object({
 
 export type SpreeStore = z.infer<typeof SpreeStoreSchema>;
 
+export const SpreeMeUserSchema = z
+  .object({
+    id: z.string().trim().min(1),
+  })
+  .passthrough();
+
+export const SpreeMeSchema = z
+  .object({
+    user: SpreeMeUserSchema,
+    permission_keys: z.array(z.string()).optional(),
+  })
+  .passthrough();
+
+export type SpreeMe = z.infer<typeof SpreeMeSchema>;
+
 export const SpreeMoneyMetricSchema = z.object({
   value: z.union([z.string(), z.number()]),
   display: z.string().optional(),
@@ -240,3 +255,30 @@ export const SpreeFulfillmentListResponseSchema = z.object({
 });
 
 export type SpreeFulfillmentListResponse = z.infer<typeof SpreeFulfillmentListResponseSchema>;
+
+export const SpreeStockLevelSchema = z
+  .object({
+    id: z.string().min(1),
+    variant_id: z.string().nullable().optional(),
+    stock_location_id: z.string().nullable().optional(),
+    stock_location_name: z.string().nullable().optional(),
+    variant_name: z.string().nullable().optional(),
+    variant_sku: z.string().nullable().optional(),
+    count_on_hand: z.number(),
+    allocated_count: z.number().optional(),
+    available_count: z.number().optional(),
+    reserved_count: z.number().optional(),
+    incoming_count: z.number().optional(),
+    purchasable_count: z.number().optional(),
+    backorderable: z.boolean().optional(),
+  })
+  .passthrough();
+
+export type SpreeStockLevel = z.infer<typeof SpreeStockLevelSchema>;
+
+export const SpreeStockLevelListResponseSchema = z.object({
+  data: z.array(SpreeStockLevelSchema),
+  meta: SpreeCollectionMetaSchema.optional(),
+});
+
+export type SpreeStockLevelListResponse = z.infer<typeof SpreeStockLevelListResponseSchema>;

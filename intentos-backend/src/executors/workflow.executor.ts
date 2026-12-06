@@ -1,0 +1,89 @@
+import { SpreeClient, SpreeRequestAuth } from '../clients/spree-client.js';
+import { resolveStoreCurrency } from '../domain/money.js';
+import { normalizeStoreTimezone } from '../domain/time-range.js';
+import { ExecuteWorkflowAction } from '../intents/schemas/execute-workflow.schema.js';
+import { IntentOsAuthContext } from '../middleware/auth.js';
+import { WorkflowExecutionResponse } from '../types/intent.js';
+import { SpreeStore } from '../types/spree.js';
+import { createDefaultOperationRegistry } from '../workflows/operations/fulfillment-plan.operations.js';
+import { WorkflowEngine } from '../workflows/workflow-engine.js';
+import { WorkflowHistoryStore } from '../workflows/workflow-history.js';
+
+export class WorkflowExecutor {
+  private readonly engine: WorkflowEngine;
+
+  constructor(
+    private readonly spreeClient: SpreeClient,
+    readonly history: WorkflowHistoryStore = new WorkflowHistoryStore()
+  ) {
+    this.engine = new WorkflowEngine(createDefaultOperationRegistry(), history);
+  }
+
+  async execute(
+    action: ExecuteWorkflowAction,
+    authContext: IntentOsAuthContext = { mode: 'service' },
+    verifiedStore?: SpreeStore
+  ): Promise<WorkflowExecutionResponse> {
+    const spreeAuth = this.toSpreeAuth(authContext);
+    const store = verifiedStore ?? (await this.spreeClient.getStore(spreeAuth));
+    const timezone = normalizeStoreTimezone(store.timezone);
+    const currency = resolveStoreCurrency(store);
+    const authMode = authContext.mode === 'user_jwt' ? ('user_jwt' as const) : this.spreeClient.authMode;
+
+    const run = await this.engine.execute(
+      action.workflowType,
+      action.steps,
+      {
+        spreeClient: this.spreeClient,
+        auth: spreeAuth,
+        storeTimezone: timezone,
+        storeCurrency: currency,
+      },
+      authMode
+    );
+
+    const planResult = run.lastOutput as {
+      total_orders_in_plan?: number;
+      warnings?: string[];
+    } | null;
+
+    const warnings = planResult?.warnings ?? [];
+    const orderCount = planResult?.total_orders_in_plan ?? 0;
+
+    return {
+      intent: 'execute_workflow',
+      workflow_run_id: run.workflowRunId,
+      workflow_type: action.workflowType,
+      status: run.status,
+      period: {
+        preset: action.timePreset,
+        timezone,
+      },
+      currency,
+      steps: run.steps,
+      result: run.lastOutput,
+      explanation: [
+        `Executed workflow "${action.workflowType}" (${run.status}) across ${run.steps.length} step(s), producing ${orderCount} prioritized order(s) with total >= ${currency} ${action.minOrderTotal}.`,
+      ],
+      limitations: [
+        'All workflow steps in Phase 6B are read-only; no Spree orders, payments, or fulfillments were mutated.',
+        ...warnings,
+      ],
+      authorization_context: {
+        spree_auth_mode: authMode,
+        per_user_rbac_propagated: authContext.mode === 'user_jwt',
+      },
+    };
+  }
+
+  private toSpreeAuth(authContext: IntentOsAuthContext): SpreeRequestAuth {
+    if (authContext.mode === 'user_jwt') {
+      return {
+        mode: 'user_jwt',
+        userJwt: authContext.userJwt,
+        storeId: authContext.storeId,
+      };
+    }
+    return { mode: 'service' };
+  }
+}

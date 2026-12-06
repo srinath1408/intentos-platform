@@ -27,6 +27,13 @@ export interface RankedProductComparison {
   score: number;
 }
 
+export interface ResponseContextMetadata {
+  context_id: string;
+  expires_at: string;
+  turn_count: number;
+  active_subject: string | null;
+}
+
 export interface ProductIntelligenceResponse {
   intent: 'compare_top_products';
   period: {
@@ -57,6 +64,7 @@ export interface ProductIntelligenceResponse {
     spree_auth_mode: 'user_jwt' | 'service_api_key' | 'admin_bearer_token';
     per_user_rbac_propagated: boolean;
   };
+  context?: ResponseContextMetadata;
 }
 
 export type OrderPaymentOutcome =
@@ -109,8 +117,11 @@ export interface InvestigatedOrderPayment {
 export interface PaymentInvestigationCoverage {
   truncated: boolean;
   orders_scanned: number;
+  raw_scanned?: number;
+  pages_scanned?: number;
   maximum_orders: number;
   total_matching_orders: number | null;
+  completeness?: 'complete' | 'partial' | 'unknown';
   coverage_warning: string | null;
 }
 
@@ -144,6 +155,7 @@ export interface PaymentInvestigationResponse {
     spree_auth_mode: 'user_jwt' | 'service_api_key' | 'admin_bearer_token';
     per_user_rbac_propagated: boolean;
   };
+  context?: ResponseContextMetadata;
 }
 
 export interface SanitizedOrderLineItem {
@@ -216,9 +228,76 @@ export interface OrderIntelligenceResponse {
     spree_auth_mode: 'user_jwt' | 'service_api_key' | 'admin_bearer_token';
     per_user_rbac_propagated: boolean;
   };
+  context?: ResponseContextMetadata;
+}
+
+export interface WorkflowStepResult {
+  step_id: string;
+  operation: string;
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'blocked' | 'skipped';
+  depends_on: string[];
+  required_permissions: string[];
+  started_at: string | null;
+  completed_at: string | null;
+  duration_ms: number | null;
+  summary: string;
+  error?: {
+    status_code: number;
+    code: string;
+    message: string;
+  };
+}
+
+export interface WorkflowExecutionResponse {
+  intent: 'execute_workflow';
+  workflow_run_id: string;
+  workflow_type: 'prioritized_fulfillment_plan';
+  status: 'completed' | 'partial' | 'failed';
+  period: {
+    preset: string;
+    timezone: string;
+  };
+  currency: string;
+  steps: WorkflowStepResult[];
+  result: unknown;
+  explanation: string[];
+  limitations: string[];
+  authorization_context: {
+    spree_auth_mode: 'user_jwt' | 'service_api_key' | 'admin_bearer_token';
+    per_user_rbac_propagated: boolean;
+  };
+  context?: ResponseContextMetadata;
+}
+
+export interface ClarificationInterpretation {
+  intent: string;
+  label: string;
+  description: string;
+  example_prompt: string;
+}
+
+export interface ClarificationRequiredResponse {
+  intent: 'clarification_required';
+  status: 'clarification_required';
+  code:
+    | 'ambiguous_order_investigation'
+    | 'missing_product_comparison_criterion'
+    | 'ambiguous_intent'
+    | 'missing_required_parameter';
+  question: string;
+  missing_fields: string[];
+  possible_interpretations: ClarificationInterpretation[];
+  suggested_prompts: string[];
+  authorization_context: {
+    spree_auth_mode: 'user_jwt' | 'service_api_key' | 'admin_bearer_token';
+    per_user_rbac_propagated: boolean;
+  };
+  context?: ResponseContextMetadata;
 }
 
 export type IntentOSResponse =
   | ProductIntelligenceResponse
   | PaymentInvestigationResponse
-  | OrderIntelligenceResponse;
+  | OrderIntelligenceResponse
+  | WorkflowExecutionResponse
+  | ClarificationRequiredResponse;

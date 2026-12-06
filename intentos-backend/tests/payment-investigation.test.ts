@@ -85,7 +85,6 @@ describe('Phase 4A Payment Investigation', () => {
         intent: 'investigate_payments',
         mode: 'order_lookup',
         orderIdentifier: 'R1072',
-        currency: 'INR',
       });
     });
 
@@ -397,8 +396,11 @@ describe('Phase 4A Payment Investigation', () => {
       expect(result.coverage).toEqual({
         truncated: true,
         orders_scanned: 250,
+        raw_scanned: 250,
+        pages_scanned: 5,
         maximum_orders: 250,
         total_matching_orders: 310,
+        completeness: 'partial',
         coverage_warning: 'Results truncated: scanned 250 of 310 matching orders (maximum scan cap: 250).',
       });
       expect(result.limitations.some((l) => l.includes('Results truncated'))).toBe(true);

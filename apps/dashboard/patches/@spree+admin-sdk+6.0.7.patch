@@ -1,0 +1,134 @@
+diff --git a/node_modules/@spree/admin-sdk/dist/Actor-Dkxyh86u.d.ts b/node_modules/@spree/admin-sdk/dist/Actor-Dkxyh86u.d.ts
+index ccd4340..e384e7a 100644
+--- a/node_modules/@spree/admin-sdk/dist/Actor-Dkxyh86u.d.ts
++++ b/node_modules/@spree/admin-sdk/dist/Actor-Dkxyh86u.d.ts
+@@ -1833,6 +1833,8 @@ interface RequestCompleteEvent {
+     /** Parsed JSON, or `undefined` when the body was empty or not read. */
+     responseBody: unknown;
+     error?: unknown;
++    /** True when the SDK has decided to retry this failed attempt. */
++    willRetry?: boolean;
+ }
+ 
+ /** Serialize expand/fields arrays into comma-separated query params */
+diff --git a/node_modules/@spree/admin-sdk/dist/Actor-Dkxyh86u.d.cts b/node_modules/@spree/admin-sdk/dist/Actor-Dkxyh86u.d.cts
+index ccd4340..e384e7a 100644
+--- a/node_modules/@spree/admin-sdk/dist/Actor-Dkxyh86u.d.cts
++++ b/node_modules/@spree/admin-sdk/dist/Actor-Dkxyh86u.d.cts
+@@ -1833,6 +1833,8 @@ interface RequestCompleteEvent {
+     /** Parsed JSON, or `undefined` when the body was empty or not read. */
+     responseBody: unknown;
+     error?: unknown;
++    /** True when the SDK has decided to retry this failed attempt. */
++    willRetry?: boolean;
+ }
+ 
+ /** Serialize expand/fields arrays into comma-separated query params */
+diff --git a/node_modules/@spree/admin-sdk/dist/index.js b/node_modules/@spree/admin-sdk/dist/index.js
+index 41f75be..f2fc607 100644
+--- a/node_modules/@spree/admin-sdk/dist/index.js
++++ b/node_modules/@spree/admin-sdk/dist/index.js
+@@ -2201,7 +2201,7 @@ function createRequestFn(config, basePath, auth, defaults) {
+     const maxAttempts = config.retryConfig ? config.retryConfig.maxRetries + 1 : 1;
+     const onComplete = config.onRequestComplete;
+     let startedAt = 0;
+-    const report = (response, responseBody, error) => {
++    const report = (response, responseBody, error, willRetry) => {
+       if (!onComplete) return;
+       try {
+         onComplete({
+@@ -2215,7 +2215,8 @@ function createRequestFn(config, basePath, auth, defaults) {
+           requestHeaders,
+           requestBody: body,
+           responseBody,
+-          ...error === void 0 ? {} : { error }
++          ...error === void 0 ? {} : { error },
++          ...willRetry === void 0 ? {} : { willRetry }
+         });
+       } catch {
+       }
+@@ -2245,7 +2246,7 @@ function createRequestFn(config, basePath, auth, defaults) {
+         if (!response.ok) {
+           const isLastAttempt = attempt >= maxAttempts - 1;
+           if (!isLastAttempt && config.retryConfig && shouldRetryOnStatus(method, response.status, config.retryConfig, hasIdempotencyKey)) {
+-            report(response, void 0);
++            report(response, void 0, void 0, true);
+             const retryAfter = retryAfterDelay(response.headers.get("Retry-After"));
+             const delay = retryAfter === void 0 ? calculateDelay(attempt, config.retryConfig) : Math.min(retryAfter, config.retryConfig.maxDelay);
+             await sleep(delay);
+@@ -2261,7 +2262,7 @@ function createRequestFn(config, basePath, auth, defaults) {
+             },
+             response.status
+           );
+-          report(response, errorBody ?? void 0, spreeError);
++          report(response, errorBody ?? void 0, spreeError, false);
+           throw spreeError;
+         }
+         if (response.status === 204) {
+@@ -2281,9 +2282,10 @@ function createRequestFn(config, basePath, auth, defaults) {
+         if (error instanceof SpreeError) {
+           throw error;
+         }
+-        report(null, void 0, error);
+         const isLastAttempt = attempt >= maxAttempts - 1;
+-        if (!isLastAttempt && config.retryConfig && shouldRetryOnNetworkError(method, config.retryConfig, hasIdempotencyKey)) {
++        const willRetry = !isLastAttempt && Boolean(config.retryConfig && shouldRetryOnNetworkError(method, config.retryConfig, hasIdempotencyKey));
++        report(null, void 0, error, willRetry);
++        if (willRetry) {
+           const delay = calculateDelay(attempt, config.retryConfig);
+           await sleep(delay);
+           continue;
+diff --git a/node_modules/@spree/admin-sdk/dist/index.cjs b/node_modules/@spree/admin-sdk/dist/index.cjs
+index 09565c0..6673aa1 100644
+--- a/node_modules/@spree/admin-sdk/dist/index.cjs
++++ b/node_modules/@spree/admin-sdk/dist/index.cjs
+@@ -2203,7 +2203,7 @@ function createRequestFn(config, basePath, auth, defaults) {
+     const maxAttempts = config.retryConfig ? config.retryConfig.maxRetries + 1 : 1;
+     const onComplete = config.onRequestComplete;
+     let startedAt = 0;
+-    const report = (response, responseBody, error) => {
++    const report = (response, responseBody, error, willRetry) => {
+       if (!onComplete) return;
+       try {
+         onComplete({
+@@ -2217,7 +2217,8 @@ function createRequestFn(config, basePath, auth, defaults) {
+           requestHeaders,
+           requestBody: body,
+           responseBody,
+-          ...error === void 0 ? {} : { error }
++          ...error === void 0 ? {} : { error },
++          ...willRetry === void 0 ? {} : { willRetry }
+         });
+       } catch {
+       }
+@@ -2247,7 +2248,7 @@ function createRequestFn(config, basePath, auth, defaults) {
+         if (!response.ok) {
+           const isLastAttempt = attempt >= maxAttempts - 1;
+           if (!isLastAttempt && config.retryConfig && shouldRetryOnStatus(method, response.status, config.retryConfig, hasIdempotencyKey)) {
+-            report(response, void 0);
++            report(response, void 0, void 0, true);
+             const retryAfter = retryAfterDelay(response.headers.get("Retry-After"));
+             const delay = retryAfter === void 0 ? calculateDelay(attempt, config.retryConfig) : Math.min(retryAfter, config.retryConfig.maxDelay);
+             await sleep(delay);
+@@ -2263,7 +2264,7 @@ function createRequestFn(config, basePath, auth, defaults) {
+             },
+             response.status
+           );
+-          report(response, errorBody ?? void 0, spreeError);
++          report(response, errorBody ?? void 0, spreeError, false);
+           throw spreeError;
+         }
+         if (response.status === 204) {
+@@ -2283,9 +2284,10 @@ function createRequestFn(config, basePath, auth, defaults) {
+         if (error instanceof SpreeError) {
+           throw error;
+         }
+-        report(null, void 0, error);
+         const isLastAttempt = attempt >= maxAttempts - 1;
+-        if (!isLastAttempt && config.retryConfig && shouldRetryOnNetworkError(method, config.retryConfig, hasIdempotencyKey)) {
++        const willRetry = !isLastAttempt && Boolean(config.retryConfig && shouldRetryOnNetworkError(method, config.retryConfig, hasIdempotencyKey));
++        report(null, void 0, error, willRetry);
++        if (willRetry) {
+           const delay = calculateDelay(attempt, config.retryConfig);
+           await sleep(delay);
+           continue;

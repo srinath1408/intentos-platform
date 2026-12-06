@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import { AppError, SpreeApiError, ValidationError } from '../config/env.js';
+import { AppError, SpreeApiError, UnauthorizedError, ValidationError } from '../config/env.js';
+import { isUncertainSpreeWriteError } from '../clients/spree-client.js';
 import { WorkflowStepResult } from '../types/intent.js';
 import { OperationExecutionContext, OperationKind, OperationRegistry } from './operation-registry.js';
 import { WorkflowHistoryStore } from './workflow-history.js';
@@ -15,7 +16,7 @@ export interface WorkflowStepDefinition {
 
 export interface WorkflowRunOutput {
   workflowRunId: string;
-  status: 'completed' | 'partial' | 'failed';
+  status: 'completed' | 'partial' | 'failed' | 'uncertain';
   steps: WorkflowStepResult[];
   stepOutputs: Record<string, unknown>;
   lastOutput: unknown;
@@ -168,7 +169,10 @@ export class WorkflowEngine {
         : DEFAULT_RETRY_BACKOFF_MS;
   }
 
-  validatePlan(steps: WorkflowStepDefinition[]): WorkflowStepDefinition[] {
+  validatePlan(
+    steps: WorkflowStepDefinition[],
+    options: { allowWriteOperations?: boolean } = {}
+  ): WorkflowStepDefinition[] {
     const stepMap = new Map<string, WorkflowStepDefinition>();
     for (const step of steps) {
       if (stepMap.has(step.id)) {
@@ -178,7 +182,7 @@ export class WorkflowEngine {
       if (!op) {
         throw new ValidationError(`Unknown workflow operation "${step.operation}"`);
       }
-      if (op.kind !== 'read' && op.kind !== 'transform') {
+      if (op.kind === 'write' && !options.allowWriteOperations) {
         throw new ValidationError(`Operation "${step.operation}" is not permitted in read-only workflows`);
       }
       stepMap.set(step.id, step);
@@ -239,9 +243,17 @@ export class WorkflowEngine {
     steps: WorkflowStepDefinition[],
     ctx: OperationExecutionContext,
     authMode: 'user_jwt' | 'service_api_key' | 'admin_bearer_token',
-    executeOptions?: { workflowTimeoutMs?: number }
+    executeOptions?: { workflowTimeoutMs?: number; executionMode?: 'read_only' | 'confirmed_write' }
   ): Promise<WorkflowRunOutput> {
-    const orderedSteps = this.validatePlan(steps);
+    const isConfirmedWrite = executeOptions?.executionMode === 'confirmed_write';
+    const orderedSteps = this.validatePlan(steps, { allowWriteOperations: isConfirmedWrite });
+    const hasWriteStep = orderedSteps.some((step) => this.registry.get(step.operation)?.kind === 'write');
+    if (hasWriteStep && !isConfirmedWrite) {
+      throw new ValidationError('Write operations require explicit confirmed_write execution mode');
+    }
+    if (hasWriteStep && (authMode !== 'user_jwt' || ctx.auth.mode !== 'user_jwt')) {
+      throw new UnauthorizedError('Authenticated user_jwt mode is required for write workflow execution');
+    }
     const workflowRunId = `wf_${crypto.randomUUID()}`;
     const runStartedAt = new Date().toISOString();
 
@@ -419,18 +431,22 @@ export class WorkflowEngine {
         } catch (error) {
           const completedMs = Date.now();
           const sanitizedError = sanitizeStepError(error);
-          stepStatuses.set(step.id, 'failed');
+          const isUncertain = op.kind === 'write' && isUncertainSpreeWriteError(error);
+          const stepFailureStatus: WorkflowStepResult['status'] = isUncertain ? 'uncertain' : 'failed';
+          stepStatuses.set(step.id, stepFailureStatus);
 
           stepResults[idx] = {
             step_id: step.id,
             operation: step.operation,
-            status: 'failed',
+            status: stepFailureStatus,
             depends_on: step.dependsOn,
             required_permissions: op.requiredPermissions,
             started_at: startedAt,
             completed_at: new Date(completedMs).toISOString(),
             duration_ms: completedMs - startedMs,
-            summary: `Failed ${step.operation}: ${sanitizedError.message}`,
+            summary: isUncertain
+              ? `Uncertain outcome for ${step.operation}: ${sanitizedError.message}`
+              : `Failed ${step.operation}: ${sanitizedError.message}`,
             error: sanitizedError,
           };
 
@@ -533,7 +549,12 @@ export class WorkflowEngine {
       }
     }
 
-    const finalStatus: 'completed' | 'partial' | 'failed' = hasPartialFailure ? 'partial' : 'completed';
+    const hasUncertainStep = stepResults.some((r) => r?.status === 'uncertain');
+    const finalStatus: 'completed' | 'partial' | 'failed' | 'uncertain' = hasUncertainStep
+      ? 'uncertain'
+      : hasPartialFailure
+        ? 'partial'
+        : 'completed';
 
     this.history.record({
       workflow_run_id: workflowRunId,

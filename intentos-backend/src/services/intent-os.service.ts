@@ -8,6 +8,7 @@ import {
 import { FollowUpResolver } from '../context/follow-up-resolver.js';
 import { resolveStoreCurrency } from '../domain/money.js';
 import { CompareTopProductsExecutor } from '../executors/compare-top-products.executor.js';
+import { ControlledActionExecutor } from '../executors/controlled-action.executor.js';
 import { OrderInvestigationExecutor } from '../executors/order-investigation.executor.js';
 import { PaymentInvestigationExecutor } from '../executors/payment-investigation.executor.js';
 import { WorkflowExecutor } from '../executors/workflow.executor.js';
@@ -17,7 +18,7 @@ import { IntentAction, IntentActionSchema } from '../intents/schemas/intent-acti
 import { IntentOsAuthContext } from '../middleware/auth.js';
 import { VerifiedUserPrincipal } from '../types/auth.js';
 import { IntentOSResponse } from '../types/intent.js';
-import { SpreeStore } from '../types/spree.js';
+import { SpreeMe, SpreeStore } from '../types/spree.js';
 
 const DISALLOWED_MUTATION_OR_DOMAIN_PATTERN =
   /\b(delete|remove|cancel|refund|capture|void|create|update|edit|modify|drop|select\s+\*|insert|retry\s+(?:the\s+)?payment|charge|repay|ship|fulfill|deliver|customers?|emails?|invoices?|returns?|margin|profit|cost|inventory|stock|categories?|brands?)\b/i;
@@ -39,7 +40,8 @@ export class IntentOsService {
     private readonly workflowExecutor?: WorkflowExecutor,
     private readonly contextStore?: ConversationContextStore,
     private readonly followUpResolver: FollowUpResolver = new FollowUpResolver(),
-    private readonly llmAdapter?: LlmIntentAdapter
+    private readonly llmAdapter?: LlmIntentAdapter,
+    private readonly controlledActionExecutor?: ControlledActionExecutor
   ) {}
 
   async handlePrompt(
@@ -76,6 +78,7 @@ export class IntentOsService {
     // Authenticate store access and resolve verified user identity with Spree before any context lookup or intent execution.
     const verified = await this.productExecutor.resolveVerifiedPrincipal(authContext);
     const verifiedStore: SpreeStore = verified.store;
+    const verifiedMe: SpreeMe = verified.me;
     const verifiedPrincipal: VerifiedUserPrincipal = verified.principal;
 
     let existingContext: ConversationContext | null = null;
@@ -135,7 +138,14 @@ export class IntentOsService {
     }
 
     const validatedAction = IntentActionSchema.parse(resolvedAction);
-    const response = await this.executeValidatedAction(validatedAction, authContext, verifiedStore);
+    const response = await this.executeValidatedAction(
+      validatedAction,
+      authContext,
+      verifiedStore,
+      verifiedPrincipal,
+      verifiedMe,
+      contextId
+    );
 
     if (!this.contextStore) {
       return response;
@@ -201,10 +211,41 @@ export class IntentOsService {
     return page;
   }
 
+  async confirmAction(
+    actionId: string,
+    authContext: IntentOsAuthContext,
+    expectedPayloadHash?: string
+  ) {
+    if (!this.controlledActionExecutor) {
+      throw new Error('ControlledActionExecutor is not configured');
+    }
+    return this.controlledActionExecutor.confirm(actionId, authContext, expectedPayloadHash);
+  }
+
+  async cancelAction(actionId: string, authContext: IntentOsAuthContext) {
+    if (!this.controlledActionExecutor) {
+      throw new Error('ControlledActionExecutor is not configured');
+    }
+    return this.controlledActionExecutor.cancel(actionId, authContext);
+  }
+
+  async listActionHistory(
+    authContext: IntentOsAuthContext,
+    options?: { limit?: number; offset?: number }
+  ) {
+    if (!this.controlledActionExecutor) {
+      return { actions: [], has_more: false };
+    }
+    return this.controlledActionExecutor.listHistory(authContext, options);
+  }
+
   private async executeValidatedAction(
     validatedAction: IntentAction,
     authContext: IntentOsAuthContext,
-    verifiedStore?: SpreeStore
+    verifiedStore?: SpreeStore,
+    verifiedPrincipal?: VerifiedUserPrincipal,
+    verifiedMe?: SpreeMe,
+    contextId?: string
   ): Promise<IntentOSResponse> {
     switch (validatedAction.intent) {
       case 'compare_top_products':
@@ -221,6 +262,21 @@ export class IntentOsService {
           throw new Error('WorkflowExecutor is not configured');
         }
         return this.workflowExecutor.execute(validatedAction, authContext, verifiedStore);
+      case 'propose_action':
+        if (!this.controlledActionExecutor) {
+          throw new Error('ControlledActionExecutor is not configured');
+        }
+        if (authContext.mode !== 'user_jwt' || !verifiedPrincipal || !verifiedStore) {
+          throw new AppError(401, 'unauthorized', 'Authenticated user_jwt mode is required for controlled actions');
+        }
+        return this.controlledActionExecutor.preview(
+          validatedAction,
+          authContext,
+          verifiedPrincipal,
+          verifiedStore,
+          verifiedMe,
+          contextId
+        );
       case 'clarification_required':
         return {
           ...validatedAction,

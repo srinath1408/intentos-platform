@@ -15,10 +15,14 @@ import {
   Skeleton,
 } from '@spree/dashboard-ui'
 import { useEffect, useRef, useState } from 'react'
+import { ActionExecutionCard, ActionPreviewCard } from '../components/intent-os/action-preview-card'
+import { FailedQueryCard } from '../components/intent-os/failed-query-card'
 import { OrderIntelligenceResults } from '../components/intent-os/order-intelligence-results'
 import { WorkflowResults } from '../components/intent-os/workflow-results'
 import {
+  type ActionExecutionResponse,
   type ClarificationRequiredResponse,
+  classifyIntentOsQueryError,
   type ConversationMessageRecord,
   type ConversationSummary,
   fetchIntentOsConversationMessages,
@@ -26,6 +30,8 @@ import {
   formatIntentOsError,
   type IntentOSResponse,
   type ProductIntelligenceResponse,
+  useCancelIntentOsAction,
+  useConfirmIntentOsAction,
   useIntentOsQuery,
   validateIntentPrompt,
 } from '../hooks/use-intent-os-query'
@@ -71,6 +77,28 @@ export interface IntentOsViewProps {
   onSelectConversation?: (contextId: string) => void
   onLoadOlderMessages?: () => void
   onSelectSuggestedPrompt?: (suggestedPrompt: string) => void
+  confirmingActionIds?: string[]
+  cancellingActionIds?: string[]
+  busyActionIds?: string[]
+  resolvedActionStatuses?: Record<string, ActionExecutionResponse['status']>
+  onConfirmAction?: (actionId: string, payloadHash: string) => void
+  onCancelAction?: (actionId: string) => void
+  onEditAndRetry?: (originalPrompt: string, assistantMessageId?: string) => void
+  onRetryDraft?: () => void
+  canRetryDraft?: boolean
+  composerRef?: React.RefObject<HTMLTextAreaElement | null>
+}
+
+export function replaceRetriedFailedPair(
+  prev: ConversationMessageRecord[],
+  retryingAssistantMessageId: string | null
+): ConversationMessageRecord[] {
+  if (!retryingAssistantMessageId) return prev
+  const assistantIdx = prev.findIndex((m) => m.message_id === retryingAssistantMessageId)
+  if (assistantIdx === -1) return prev
+  const userIdx =
+    assistantIdx > 0 && prev[assistantIdx - 1]?.role === 'user' ? assistantIdx - 1 : -1
+  return prev.filter((_, idx) => idx !== assistantIdx && idx !== userIdx)
 }
 
 function formatMoney(amount: number, currency: string): string {
@@ -110,6 +138,23 @@ function formatRelativeTime(isoString: string): string {
   const diffHr = Math.floor(diffMin / 60)
   if (diffHr < 48) return `${diffHr}h ago`
   return `${Math.floor(diffHr / 24)}d ago`
+}
+
+function toBusinessFriendlyQueryError(message: string | null | undefined): string | null {
+  if (!message) return null
+  if (message.includes('No capturable payment was found on this order')) {
+    return 'This order has already been paid or has no authorized payment available to capture.'
+  }
+  if (message.includes('No unshipped fulfillment was found on this order')) {
+    return 'This order has no pending items left to ship.'
+  }
+  if (message.includes('No completed/captured payment was found to refund on this order')) {
+    return 'There is no captured payment on this order available to refund.'
+  }
+  if (message.includes('does not have a completed payment')) {
+    return 'Payment has not been received for this order yet, so it cannot be shipped.'
+  }
+  return message
 }
 
 function ClarificationResults({
@@ -308,6 +353,14 @@ function StructuredResponseView({
   expandedOrders,
   onToggleOrder,
   onSelectSuggestedPrompt,
+  confirmingActionIds = [],
+  cancellingActionIds = [],
+  busyActionIds = [],
+  resolvedActionStatuses = {},
+  onConfirmAction,
+  onCancelAction,
+  onEditAndRetry,
+  assistantMessageId,
 }: {
   response: IntentOSResponse
   outcomeFilter: OutcomeFilter
@@ -315,9 +368,45 @@ function StructuredResponseView({
   expandedOrders: string[]
   onToggleOrder?: (orderNumber: string) => void
   onSelectSuggestedPrompt?: (prompt: string) => void
+  confirmingActionIds?: string[]
+  cancellingActionIds?: string[]
+  busyActionIds?: string[]
+  resolvedActionStatuses?: Record<string, ActionExecutionResponse['status']>
+  onConfirmAction?: (actionId: string, payloadHash: string) => void
+  onCancelAction?: (actionId: string) => void
+  onEditAndRetry?: (originalPrompt: string, assistantMessageId?: string) => void
+  assistantMessageId?: string
 }) {
   if (response.intent === 'clarification_required') {
     return <ClarificationResults data={response} onSelectPrompt={onSelectSuggestedPrompt} />
+  }
+  if (response.intent === 'failed_query') {
+    return (
+      <FailedQueryCard
+        data={response}
+        onEditAndRetry={
+          onEditAndRetry
+            ? (orig) => onEditAndRetry(orig, assistantMessageId)
+            : undefined
+        }
+      />
+    )
+  }
+  if (response.intent === 'action_preview') {
+    return (
+      <ActionPreviewCard
+        data={response}
+        isConfirming={confirmingActionIds.includes(response.action_id)}
+        isCancelling={cancellingActionIds.includes(response.action_id)}
+        isBusy={busyActionIds.includes(response.action_id)}
+        resolvedStatus={resolvedActionStatuses[response.action_id] ?? null}
+        onConfirm={onConfirmAction}
+        onCancel={onCancelAction}
+      />
+    )
+  }
+  if (response.intent === 'action_execution') {
+    return <ActionExecutionCard data={response} />
   }
   if (response.intent === 'investigate_payments') {
     return (
@@ -376,9 +465,21 @@ export function IntentOsView({
   onSelectConversation,
   onLoadOlderMessages,
   onSelectSuggestedPrompt,
+  confirmingActionIds = [],
+  cancellingActionIds = [],
+  busyActionIds = [],
+  resolvedActionStatuses = {},
+  onConfirmAction,
+  onCancelAction,
+  onEditAndRetry,
+  onRetryDraft,
+  canRetryDraft = false,
+  composerRef,
 }: IntentOsViewProps) {
   const isSubmitDisabled = isPending || prompt.trim().length === 0
   const displayedConversations = historyMode === 'recent' ? conversations.slice(0, 5) : conversations
+  const displayErrorMessage = toBusinessFriendlyQueryError(errorMessage)
+  const hasConversationMessages = messages.length > 0
 
   return (
     <ResourceLayout
@@ -475,14 +576,14 @@ export function IntentOsView({
               className="flex-1 space-y-4 overflow-y-auto pr-1 pb-6"
               aria-label="Conversation messages"
             >
-              {errorMessage ? (
+              {displayErrorMessage && !hasConversationMessages ? (
                 <Alert variant="destructive">
                   <AlertTitle>Unable to run query</AlertTitle>
-                  <AlertDescription>{errorMessage}</AlertDescription>
+                  <AlertDescription>{displayErrorMessage}</AlertDescription>
                 </Alert>
               ) : null}
 
-              {!isPending && !data && messages.length === 0 && !errorMessage ? (
+              {!isPending && !data && messages.length === 0 && !displayErrorMessage ? (
                 <Card>
                   <CardHeader>
                     <CardTitle>Ready for your question</CardTitle>
@@ -525,6 +626,14 @@ export function IntentOsView({
                           expandedOrders={expandedOrders}
                           onToggleOrder={onToggleOrder}
                           onSelectSuggestedPrompt={onSelectSuggestedPrompt}
+                          confirmingActionIds={confirmingActionIds}
+                          cancellingActionIds={cancellingActionIds}
+                          busyActionIds={busyActionIds}
+                          resolvedActionStatuses={resolvedActionStatuses}
+                          onConfirmAction={onConfirmAction}
+                          onCancelAction={onCancelAction}
+                          onEditAndRetry={onEditAndRetry}
+                          assistantMessageId={msg.message_id}
                         />
                       </div>
                     ) : null
@@ -540,6 +649,13 @@ export function IntentOsView({
                   expandedOrders={expandedOrders}
                   onToggleOrder={onToggleOrder}
                   onSelectSuggestedPrompt={onSelectSuggestedPrompt}
+                  confirmingActionIds={confirmingActionIds}
+                  cancellingActionIds={cancellingActionIds}
+                  busyActionIds={busyActionIds}
+                  resolvedActionStatuses={resolvedActionStatuses}
+                  onConfirmAction={onConfirmAction}
+                  onCancelAction={onCancelAction}
+                  onEditAndRetry={onEditAndRetry}
                 />
               ) : null}
 
@@ -586,7 +702,20 @@ export function IntentOsView({
               </div>
             ) : null}
 
-            <div className="sticky bottom-0 z-10 shrink-0 border-t bg-card/95 pt-3 pb-1 backdrop-blur">
+            <div className="sticky bottom-0 z-10 shrink-0 space-y-2 border-t bg-card/95 pt-3 pb-1 backdrop-blur">
+              {displayErrorMessage && hasConversationMessages ? (
+                <Alert variant="destructive" role="alert">
+                  <AlertTitle>Unable to run query</AlertTitle>
+                  <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                    <span>{displayErrorMessage}</span>
+                    {canRetryDraft && onRetryDraft ? (
+                      <Button type="button" variant="outline" size="sm" onClick={onRetryDraft}>
+                        Retry
+                      </Button>
+                    ) : null}
+                  </AlertDescription>
+                </Alert>
+              ) : null}
               <form
                 className="flex flex-col gap-2 sm:flex-row sm:items-end"
                 onSubmit={(e) => {
@@ -595,6 +724,7 @@ export function IntentOsView({
                 }}
               >
                 <textarea
+                  ref={composerRef}
                   aria-label="IntentOS prompt"
                   rows={2}
                   value={prompt}
@@ -794,8 +924,19 @@ export function IntentOsPage() {
   const [isLoadingMoreConversations, setIsLoadingMoreConversations] = useState(false)
   const [showScrollToLatest, setShowScrollToLatest] = useState(false)
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
+  const composerRef = useRef<HTMLTextAreaElement | null>(null)
   const userScrolledUpRef = useRef(false)
+  const [confirmingActionIds, setConfirmingActionIds] = useState<string[]>([])
+  const [cancellingActionIds, setCancellingActionIds] = useState<string[]>([])
+  const [resolvedActionStatuses, setResolvedActionStatuses] = useState<
+    Record<string, ActionExecutionResponse['status']>
+  >({})
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [networkRetryError, setNetworkRetryError] = useState<string | null>(null)
+  const [retryingFailedAssistantId, setRetryingFailedAssistantId] = useState<string | null>(null)
   const mutation = useIntentOsQuery()
+  const confirmActionMutation = useConfirmIntentOsAction()
+  const cancelActionMutation = useCancelIntentOsAction()
 
   async function refreshConversations(limit = historyMode === 'all' ? 20 : 5) {
     setIsLoadingConversations(true)
@@ -857,7 +998,10 @@ export function IntentOsPage() {
     }
     setValidationError(null)
     setHistoryError(null)
+    setActionError(null)
+    setNetworkRetryError(null)
     const trimmed = textToSubmit.trim()
+    const targetRetryId = retryingFailedAssistantId
 
     mutation.mutate(
       { prompt: trimmed, contextId: activeContextId },
@@ -868,28 +1012,71 @@ export function IntentOsPage() {
           setActiveContextId(nextContextId ?? null)
           const nowIso = new Date().toISOString()
           userScrolledUpRef.current = false
-          setMessages((prev) => [
-            ...prev,
-            {
-              message_id: `local-user-${Date.now()}`,
-              sequence: prev.length + 1,
-              role: 'user',
-              prompt: trimmed,
-              created_at: nowIso,
-            },
-            {
-              message_id: `local-assistant-${Date.now()}`,
-              sequence: prev.length + 2,
-              role: 'assistant',
-              response,
-              created_at: nowIso,
-            },
-          ])
+          setRetryingFailedAssistantId(null)
+          setMessages((prev) => {
+            const base = replaceRetriedFailedPair(prev, targetRetryId)
+            return [
+              ...base,
+              {
+                message_id: `local-user-${Date.now()}`,
+                sequence: base.length + 1,
+                role: 'user',
+                prompt: trimmed,
+                created_at: nowIso,
+              },
+              {
+                message_id: `local-assistant-${Date.now()}`,
+                sequence: base.length + 2,
+                role: 'assistant',
+                response,
+                created_at: nowIso,
+              },
+            ]
+          })
           setPrompt('')
           void refreshConversations(historyMode === 'all' ? 20 : 5)
         },
+        onError: (err) => {
+          const classified = classifyIntentOsQueryError(err, trimmed)
+          if (classified.kind === 'preserve_draft') {
+            setNetworkRetryError(classified.message)
+            return
+          }
+          const nowIso = new Date().toISOString()
+          userScrolledUpRef.current = false
+          setRetryingFailedAssistantId(null)
+          setMessages((prev) => {
+            const base = replaceRetriedFailedPair(prev, targetRetryId)
+            return [
+              ...base,
+              {
+                message_id: `local-failed-user-${Date.now()}`,
+                sequence: base.length + 1,
+                role: 'user',
+                prompt: trimmed,
+                created_at: nowIso,
+              },
+              {
+                message_id: `local-failed-assistant-${Date.now()}`,
+                sequence: base.length + 2,
+                role: 'assistant',
+                response: classified.response,
+                created_at: nowIso,
+              },
+            ]
+          })
+          setPrompt('')
+        },
       }
     )
+  }
+
+  function handleEditAndRetry(originalPrompt: string, assistantMessageId?: string) {
+    setNetworkRetryError(null)
+    setValidationError(null)
+    setPrompt(originalPrompt)
+    setRetryingFailedAssistantId(assistantMessageId ?? null)
+    composerRef.current?.focus()
   }
 
   async function handleSelectConversation(contextId: string) {
@@ -949,6 +1136,9 @@ export function IntentOsPage() {
     setNextBeforeSequence(null)
     setValidationError(null)
     setHistoryError(null)
+    setActionError(null)
+    setNetworkRetryError(null)
+    setRetryingFailedAssistantId(null)
     setShowScrollToLatest(false)
     userScrolledUpRef.current = false
     setPrompt('')
@@ -960,7 +1150,68 @@ export function IntentOsPage() {
     )
   }
 
-  const apiError = mutation.error ? formatIntentOsError(mutation.error, 'general') : null
+  function handleConfirmAction(actionId: string, payloadHash: string) {
+    if (confirmingActionIds.includes(actionId) || cancellingActionIds.includes(actionId)) {
+      return
+    }
+    setActionError(null)
+    setConfirmingActionIds((prev) => (prev.includes(actionId) ? prev : [...prev, actionId]))
+    confirmActionMutation.mutate(
+      { actionId, payloadHash },
+      {
+        onSuccess: (result) => {
+          setResolvedActionStatuses((prev) => ({ ...prev, [actionId]: result.status }))
+          setMessages((prev) => [
+            ...prev,
+            {
+              message_id: `local-action-exec-${Date.now()}`,
+              sequence: prev.length + 1,
+              role: 'assistant',
+              response: result,
+              created_at: new Date().toISOString(),
+            },
+          ])
+        },
+        onError: (err) => {
+          setActionError(formatIntentOsError(err, 'general'))
+        },
+        onSettled: () => {
+          setConfirmingActionIds((prev) => prev.filter((id) => id !== actionId))
+        },
+      }
+    )
+  }
+
+  function handleCancelAction(actionId: string) {
+    if (confirmingActionIds.includes(actionId) || cancellingActionIds.includes(actionId)) {
+      return
+    }
+    setActionError(null)
+    setCancellingActionIds((prev) => (prev.includes(actionId) ? prev : [...prev, actionId]))
+    cancelActionMutation.mutate(actionId, {
+      onSuccess: (result) => {
+        setResolvedActionStatuses((prev) => ({ ...prev, [actionId]: result.status }))
+        setMessages((prev) => [
+          ...prev,
+          {
+            message_id: `local-action-cancel-${Date.now()}`,
+            sequence: prev.length + 1,
+            role: 'assistant',
+            response: result,
+            created_at: new Date().toISOString(),
+          },
+        ])
+      },
+      onError: (err) => {
+        setActionError(formatIntentOsError(err, 'general'))
+      },
+      onSettled: () => {
+        setCancellingActionIds((prev) => prev.filter((id) => id !== actionId))
+      },
+    })
+  }
+
+  const activeErrorMessage = validationError ?? historyError ?? actionError ?? networkRetryError
 
   return (
     <IntentOsView
@@ -968,10 +1219,11 @@ export function IntentOsPage() {
       onPromptChange={(value) => {
         setPrompt(value)
         if (validationError) setValidationError(null)
+        if (networkRetryError) setNetworkRetryError(null)
       }}
       onSubmit={() => submitPromptText(prompt)}
       isPending={mutation.isPending}
-      errorMessage={validationError ?? historyError ?? apiError}
+      errorMessage={activeErrorMessage}
       data={mutation.data ?? null}
       outcomeFilter={outcomeFilter}
       onOutcomeFilterChange={setOutcomeFilter}
@@ -1003,6 +1255,15 @@ export function IntentOsPage() {
       onSelectConversation={(cid) => void handleSelectConversation(cid)}
       onLoadOlderMessages={() => void handleLoadOlderMessages()}
       onSelectSuggestedPrompt={(suggested) => submitPromptText(suggested)}
+      confirmingActionIds={confirmingActionIds}
+      cancellingActionIds={cancellingActionIds}
+      resolvedActionStatuses={resolvedActionStatuses}
+      onConfirmAction={handleConfirmAction}
+      onCancelAction={handleCancelAction}
+      onEditAndRetry={handleEditAndRetry}
+      onRetryDraft={() => submitPromptText(prompt)}
+      canRetryDraft={Boolean(networkRetryError)}
+      composerRef={composerRef}
     />
   )
 }

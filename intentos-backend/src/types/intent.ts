@@ -234,7 +234,7 @@ export interface OrderIntelligenceResponse {
 export interface WorkflowStepResult {
   step_id: string;
   operation: string;
-  status: 'pending' | 'running' | 'completed' | 'failed' | 'blocked' | 'skipped';
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'blocked' | 'skipped' | 'uncertain';
   depends_on: string[];
   required_permissions: string[];
   started_at: string | null;
@@ -252,7 +252,7 @@ export interface WorkflowExecutionResponse {
   intent: 'execute_workflow';
   workflow_run_id: string;
   workflow_type: 'prioritized_fulfillment_plan';
-  status: 'completed' | 'partial' | 'failed';
+  status: 'completed' | 'partial' | 'failed' | 'uncertain';
   period: {
     preset: string;
     timezone: string;
@@ -295,9 +295,91 @@ export interface ClarificationRequiredResponse {
   context?: ResponseContextMetadata;
 }
 
+export interface ControlledActionTarget {
+  order_id: string;
+  order_number: string;
+  order_status: string;
+  payment_status: string | null;
+  fulfillment_status: string | null;
+  currency: string;
+  total: number;
+  fulfillment_id?: string | null;
+  fulfillment_number?: string | null;
+  payment_id?: string | null;
+  payment_number?: string | null;
+}
+
+export interface ControlledActionPreconditionCheck {
+  rule: string;
+  passed: boolean;
+  message: string;
+}
+
+export interface ActionPreviewResponse {
+  intent: 'action_preview';
+  action_id: string;
+  action_type: 'fulfill_order' | 'capture_payment' | 'cancel_order' | 'create_refund';
+  status: 'pending_confirmation';
+  payload_hash: string;
+  expires_at: string;
+  target: ControlledActionTarget;
+  proposed_changes: {
+    summary: string;
+    operation: string;
+    endpoint: string;
+    parameters: Record<string, unknown>;
+    financial_impact_warning: string | null;
+  };
+  preconditions: {
+    preliminary_permission_check: {
+      checked: boolean;
+      allowed: boolean;
+      required_permissions: string[];
+      missing_permissions: string[];
+      note: string;
+    };
+    business_rules: ControlledActionPreconditionCheck[];
+  };
+  before_state: Record<string, unknown>;
+  explanation: string[];
+  limitations: string[];
+  authorization_context: {
+    spree_auth_mode: 'user_jwt' | 'service_api_key' | 'admin_bearer_token';
+    per_user_rbac_propagated: boolean;
+  };
+  context?: ResponseContextMetadata;
+}
+
+export interface ActionExecutionResponse {
+  intent: 'action_execution';
+  action_id: string;
+  workflow_run_id: string | null;
+  action_type: 'fulfill_order' | 'capture_payment' | 'cancel_order' | 'create_refund';
+  status: 'completed' | 'partial' | 'failed' | 'uncertain' | 'canceled' | 'expired';
+  target: ControlledActionTarget;
+  steps: WorkflowStepResult[];
+  verification: {
+    verified: boolean;
+    checked_at: string | null;
+    reconciled_uncertain: boolean;
+    before_state: Record<string, unknown>;
+    after_state: Record<string, unknown> | null;
+    summary: string;
+  };
+  explanation: string[];
+  limitations: string[];
+  authorization_context: {
+    spree_auth_mode: 'user_jwt' | 'service_api_key' | 'admin_bearer_token';
+    per_user_rbac_propagated: boolean;
+  };
+  context?: ResponseContextMetadata;
+}
+
 export type IntentOSResponse =
   | ProductIntelligenceResponse
   | PaymentInvestigationResponse
   | OrderIntelligenceResponse
   | WorkflowExecutionResponse
+  | ActionPreviewResponse
+  | ActionExecutionResponse
   | ClarificationRequiredResponse;

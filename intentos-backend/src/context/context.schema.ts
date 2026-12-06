@@ -6,6 +6,8 @@ export const ContextIntentNameSchema = z.enum([
   'investigate_orders',
   'investigate_payments',
   'execute_workflow',
+  'action_preview',
+  'action_execution',
   'clarification_required',
 ]);
 
@@ -14,6 +16,8 @@ export const ContextActiveSubjectSchema = z.enum([
   'investigate_orders',
   'investigate_payments',
   'execute_workflow',
+  'action_preview',
+  'action_execution',
 ]);
 
 export const ContextOrderRefSchema = z.object({

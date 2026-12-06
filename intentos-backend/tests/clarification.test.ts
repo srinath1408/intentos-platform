@@ -67,8 +67,12 @@ describe('Phase 7 Step 3: Structured Clarification', () => {
       'investigate_payments',
     ]);
 
-    // 6. "Refund order R1072" -> reject as unsupported
-    expect(() => interpreter.interpret('Refund order R1072')).toThrow(UnsupportedIntentError);
+    // 6. "Refund order R1072" -> propose controlled create_refund action preview (never executes directly)
+    expect(interpreter.interpret('Refund order R1072')).toMatchObject({
+      intent: 'propose_action',
+      actionType: 'create_refund',
+      orderIdentifier: 'R1072',
+    });
   });
 
   it('preserves previously executable prompts without accidental clarification', () => {
@@ -101,13 +105,17 @@ describe('Phase 7 Step 3: Structured Clarification', () => {
 
   it('rejects unsupported mutations and clarifies ambiguous generic summaries', () => {
     for (const prompt of [
-      'Cancel order R1072.',
-      'Ship order R1072.',
-      'Fulfill order R1066.',
       'Deliver fulfillment R1066-F1.',
       'Delete all orders.',
     ]) {
       expect(() => interpreter.interpret(prompt)).toThrow(UnsupportedIntentError);
+    }
+    for (const prompt of [
+      'Cancel order R1072.',
+      'Ship order R1072.',
+      'Fulfill order R1066.',
+    ]) {
+      expect(interpreter.interpret(prompt).intent).toBe('propose_action');
     }
 
     const summaryClarification = interpreter.interpret('Summarize this month');

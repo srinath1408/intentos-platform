@@ -348,11 +348,109 @@ export interface WorkflowExecutionResponse {
   context?: ResponseContextMetadata
 }
 
+export interface ControlledActionTarget {
+  order_id: string
+  order_number: string
+  order_status: string
+  payment_status: string | null
+  fulfillment_status: string | null
+  currency: string
+  total: number
+  fulfillment_id?: string | null
+  fulfillment_number?: string | null
+  payment_id?: string | null
+  payment_number?: string | null
+}
+
+export interface ActionPreviewResponse {
+  intent: 'action_preview'
+  action_id: string
+  action_type: 'fulfill_order' | 'capture_payment' | 'cancel_order' | 'create_refund'
+  status: 'pending_confirmation'
+  payload_hash: string
+  expires_at: string
+  target: ControlledActionTarget
+  proposed_changes: {
+    summary: string
+    operation: string
+    endpoint: string
+    parameters: Record<string, unknown>
+    financial_impact_warning: string | null
+  }
+  preconditions: {
+    preliminary_permission_check: {
+      checked: boolean
+      allowed: boolean
+      required_permissions: string[]
+      missing_permissions: string[]
+      note: string
+    }
+    business_rules: Array<{
+      rule: string
+      passed: boolean
+      message: string
+    }>
+  }
+  before_state: Record<string, unknown>
+  explanation: string[]
+  limitations: string[]
+  authorization_context: {
+    spree_auth_mode: 'user_jwt' | 'service_api_key' | 'admin_bearer_token'
+    per_user_rbac_propagated: boolean
+  }
+  context?: ResponseContextMetadata
+}
+
+export interface ActionExecutionResponse {
+  intent: 'action_execution'
+  action_id: string
+  workflow_run_id: string | null
+  action_type: 'fulfill_order' | 'capture_payment' | 'cancel_order' | 'create_refund'
+  status: 'completed' | 'partial' | 'failed' | 'uncertain' | 'canceled' | 'expired'
+  target: ControlledActionTarget
+  steps: WorkflowStepResult[]
+  verification: {
+    verified: boolean
+    checked_at: string | null
+    reconciled_uncertain: boolean
+    before_state: Record<string, unknown>
+    after_state: Record<string, unknown> | null
+    summary: string
+  }
+  explanation: string[]
+  limitations: string[]
+  authorization_context: {
+    spree_auth_mode: 'user_jwt' | 'service_api_key' | 'admin_bearer_token'
+    per_user_rbac_propagated: boolean
+  }
+  context?: ResponseContextMetadata
+}
+
+export type FailedQueryCategory =
+  | 'business_rule'
+  | 'authorization'
+  | 'network'
+  | 'timeout_uncertain'
+
+export interface FailedQueryResponse {
+  intent: 'failed_query'
+  category: FailedQueryCategory
+  title: string
+  message: string
+  original_prompt: string
+  change_status: 'no_changes_confirmed' | 'unverified'
+  allow_edit_and_retry: boolean
+  http_status?: number
+}
+
 export type IntentOSResponse =
   | ProductIntelligenceResponse
   | PaymentInvestigationResponse
   | OrderIntelligenceResponse
   | WorkflowExecutionResponse
+  | ActionPreviewResponse
+  | ActionExecutionResponse
+  | FailedQueryResponse
   | ClarificationRequiredResponse
 
 export function validateIntentPrompt(prompt: string): string | null {
@@ -405,6 +503,101 @@ export function formatIntentOsError(
   return 'An unexpected error occurred while querying IntentOS.'
 }
 
+export type ClassifiedQueryError =
+  | {
+      kind: 'preserve_draft'
+      category: 'network'
+      message: string
+    }
+  | {
+      kind: 'append_failed_turn'
+      response: FailedQueryResponse
+    }
+
+function toBusinessFriendlyFailureMessage(rawMessage: string): string {
+  if (rawMessage.includes('No capturable payment was found on this order')) {
+    return 'This order has already been paid or has no authorized payment available to capture.'
+  }
+  if (rawMessage.includes('No unshipped fulfillment was found on this order')) {
+    return 'This order has no pending items left to ship.'
+  }
+  if (rawMessage.includes('No completed/captured payment was found to refund on this order')) {
+    return 'There is no captured payment on this order available to refund.'
+  }
+  if (rawMessage.includes('does not have a completed payment')) {
+    return 'Payment has not been received for this order yet, so it cannot be shipped.'
+  }
+  return rawMessage
+}
+
+export function classifyIntentOsQueryError(
+  error: unknown,
+  originalPrompt: string
+): ClassifiedQueryError {
+  if (error instanceof SpreeError) {
+    if (!error.status || error.status === 0) {
+      return {
+        kind: 'preserve_draft',
+        category: 'network',
+        message: 'Unable to reach IntentOS. Your draft has been preserved so you can retry.',
+      }
+    }
+
+    if (error.status === 401 || error.status === 403) {
+      return {
+        kind: 'append_failed_turn',
+        response: {
+          intent: 'failed_query',
+          category: 'authorization',
+          title: error.status === 401 ? 'Session authentication required' : 'Access not permitted',
+          message: formatIntentOsError(error, 'general'),
+          original_prompt: originalPrompt,
+          change_status: 'no_changes_confirmed',
+          allow_edit_and_retry: true,
+          http_status: error.status,
+        },
+      }
+    }
+
+    if (error.status === 502 || error.status === 504 || error.status >= 500) {
+      return {
+        kind: 'append_failed_turn',
+        response: {
+          intent: 'failed_query',
+          category: 'timeout_uncertain',
+          title: 'Result could not be verified',
+          message:
+            'The request timed out or did not complete cleanly. We could not verify whether any change was applied — please review the order before trying again.',
+          original_prompt: originalPrompt,
+          change_status: 'unverified',
+          allow_edit_and_retry: false,
+          http_status: error.status,
+        },
+      }
+    }
+
+    return {
+      kind: 'append_failed_turn',
+      response: {
+        intent: 'failed_query',
+        category: 'business_rule',
+        title: 'Request could not be completed',
+        message: toBusinessFriendlyFailureMessage(formatIntentOsError(error, 'general')),
+        original_prompt: originalPrompt,
+        change_status: 'no_changes_confirmed',
+        allow_edit_and_retry: true,
+        http_status: error.status,
+      },
+    }
+  }
+
+  return {
+    kind: 'preserve_draft',
+    category: 'network',
+    message: 'Network error before the request completed. Your draft has been preserved so you can retry.',
+  }
+}
+
 export async function executeIntentOsQuery(
   prompt: string,
   contextId?: string | null
@@ -428,6 +621,40 @@ export function useIntentOsQuery() {
       typeof input === 'string'
         ? executeIntentOsQuery(input)
         : executeIntentOsQuery(input.prompt, input.contextId),
+  })
+}
+
+export async function confirmIntentOsAction(
+  actionId: string,
+  payloadHash?: string
+): Promise<ActionExecutionResponse> {
+  return adminClient.request<ActionExecutionResponse>(
+    'POST',
+    `/intent-os/actions/${encodeURIComponent(actionId)}/confirm`,
+    {
+      body: payloadHash ? { payload_hash: payloadHash } : {},
+    }
+  )
+}
+
+export async function cancelIntentOsAction(actionId: string): Promise<ActionExecutionResponse> {
+  return adminClient.request<ActionExecutionResponse>(
+    'POST',
+    `/intent-os/actions/${encodeURIComponent(actionId)}/cancel`,
+    { body: {} }
+  )
+}
+
+export function useConfirmIntentOsAction() {
+  return useMutation({
+    mutationFn: ({ actionId, payloadHash }: { actionId: string; payloadHash?: string }) =>
+      confirmIntentOsAction(actionId, payloadHash),
+  })
+}
+
+export function useCancelIntentOsAction() {
+  return useMutation({
+    mutationFn: (actionId: string) => cancelIntentOsAction(actionId),
   })
 }
 

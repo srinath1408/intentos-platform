@@ -165,13 +165,9 @@ describe('Phase 5B Order Intelligence', () => {
       }
     });
 
-    it('rejects order mutations (ship, fulfill, deliver, cancel, refund, delete, update) and ambiguous prompts', () => {
+    it('rejects unsupported order mutations (deliver, delete, update) and ambiguous prompts', () => {
       const rejected = [
-        'Ship order R1072',
-        'Fulfill order R1066 now',
         'Deliver fulfillment F1001',
-        'Cancel order R1072',
-        'Refund order R1072',
         'Delete order R1072',
         'Update order R1072',
         'Show me orders',

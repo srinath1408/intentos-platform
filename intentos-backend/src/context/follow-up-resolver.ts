@@ -86,9 +86,11 @@ export class FollowUpResolver {
     const normalized = input.prompt.trim().replace(/\s+/g, ' ');
 
     // 1. Always reject unsupported mutations and disallowed domains first.
+    const isStandaloneControlledAction =
+      input.standaloneResult.ok && input.standaloneResult.action.intent === 'propose_action';
     if (
       !normalized ||
-      DISALLOWED_MUTATION_PATTERN.test(normalized) ||
+      (!isStandaloneControlledAction && DISALLOWED_MUTATION_PATTERN.test(normalized)) ||
       DISALLOWED_DOMAIN_PATTERN.test(normalized)
     ) {
       return {

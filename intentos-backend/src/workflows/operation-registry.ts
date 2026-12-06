@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { SpreeClient, SpreeRequestAuth } from '../clients/spree-client.js';
 
-export type OperationKind = 'read' | 'transform';
+export type OperationKind = 'read' | 'transform' | 'write';
 
 export interface OperationExecutionContext {
   spreeClient: SpreeClient;
@@ -25,7 +25,7 @@ export class OperationRegistry {
   private readonly operations = new Map<string, RegisteredOperation<any, any>>();
 
   register<TInput, TOutput>(operation: RegisteredOperation<TInput, TOutput>): this {
-    if (operation.kind !== 'read' && operation.kind !== 'transform') {
+    if (operation.kind !== 'read' && operation.kind !== 'transform' && operation.kind !== 'write') {
       throw new Error(`Unsupported operation kind: ${String(operation.kind)}`);
     }
     if (this.operations.has(operation.id)) {

@@ -1,15 +1,21 @@
 import { SpreeApiError } from '../config/env.js';
 import {
+  SpreeFulfillment,
   SpreeFulfillmentListResponse,
   SpreeFulfillmentListResponseSchema,
+  SpreeFulfillmentSchema,
   SpreeMe,
   SpreeMeSchema,
   SpreeOrder,
   SpreeOrderListResponse,
   SpreeOrderListResponseSchema,
   SpreeOrderSchema,
+  SpreePayment,
   SpreePaymentListResponse,
   SpreePaymentListResponseSchema,
+  SpreePaymentSchema,
+  SpreeRefund,
+  SpreeRefundSchema,
   SpreeReportingQueryRequest,
   SpreeReportingResponse,
   SpreeReportingResponseSchema,
@@ -52,6 +58,10 @@ export interface SpreeClientOptions {
   storeId?: string;
   timeoutMs?: number;
   fetchFn?: typeof fetch;
+}
+
+export function isUncertainSpreeWriteError(error: unknown): boolean {
+  return error instanceof SpreeApiError && (error.statusCode === 502 || error.statusCode === 504);
 }
 
 export class SpreeClient {
@@ -227,6 +237,124 @@ export class SpreeClient {
     return parsed.data;
   }
 
+  async fulfillOrderFulfillment(
+    auth: SpreeRequestAuth,
+    orderId: string,
+    fulfillmentId: string,
+    params: {
+      items?: Array<{ item_id: string; quantity: number }>;
+      tracking?: string;
+      tracking_carrier?: string;
+      notify_customer?: boolean;
+      signal?: AbortSignal;
+    } = {}
+  ): Promise<SpreeFulfillment> {
+    if (auth.mode !== 'user_jwt') {
+      throw new SpreeApiError(401, 'Authenticated user_jwt mode is required for Spree write operations');
+    }
+    const body: Record<string, unknown> = {};
+    if (params.items !== undefined) body.items = params.items;
+    if (params.tracking !== undefined) body.tracking = params.tracking;
+    if (params.tracking_carrier !== undefined) body.tracking_carrier = params.tracking_carrier;
+    if (params.notify_customer !== undefined) body.notify_customer = params.notify_customer;
+
+    const path = `/api/v3/admin/orders/${encodeURIComponent(orderId.trim())}/fulfillments/${encodeURIComponent(fulfillmentId.trim())}/fulfill`;
+    const data = await this.requestJson('PATCH', path, body, auth, undefined, params.signal);
+    const parsed = SpreeFulfillmentSchema.safeParse(data);
+    if (!parsed.success) {
+      throw new SpreeApiError(502, 'Invalid fulfillment payload returned by Spree Admin API', {
+        issues: parsed.error.issues,
+      });
+    }
+    return parsed.data;
+  }
+
+  async captureOrderPayment(
+    auth: SpreeRequestAuth,
+    orderId: string,
+    paymentId: string,
+    params: {
+      amount?: string;
+      signal?: AbortSignal;
+    } = {}
+  ): Promise<SpreePayment> {
+    if (auth.mode !== 'user_jwt') {
+      throw new SpreeApiError(401, 'Authenticated user_jwt mode is required for Spree write operations');
+    }
+    const body: Record<string, unknown> = {};
+    if (params.amount !== undefined) body.amount = params.amount;
+
+    const path = `/api/v3/admin/orders/${encodeURIComponent(orderId.trim())}/payments/${encodeURIComponent(paymentId.trim())}/capture`;
+    const data = await this.requestJson('PATCH', path, body, auth, undefined, params.signal);
+    const parsed = SpreePaymentSchema.safeParse(data);
+    if (!parsed.success) {
+      throw new SpreeApiError(502, 'Invalid payment payload returned by Spree Admin API', {
+        issues: parsed.error.issues,
+      });
+    }
+    return parsed.data;
+  }
+
+  async cancelOrder(
+    auth: SpreeRequestAuth,
+    orderId: string,
+    params: {
+      cancel_reason_id?: string;
+      cancel_note?: string;
+      notify_customer?: boolean;
+      signal?: AbortSignal;
+    } = {}
+  ): Promise<SpreeOrder> {
+    if (auth.mode !== 'user_jwt') {
+      throw new SpreeApiError(401, 'Authenticated user_jwt mode is required for Spree write operations');
+    }
+    // Never pass refund_payments/refund_amount here: refunds are a separate controlled operation.
+    const body: Record<string, unknown> = {};
+    if (params.cancel_reason_id !== undefined) body.cancel_reason_id = params.cancel_reason_id;
+    if (params.cancel_note !== undefined) body.cancel_note = params.cancel_note;
+    if (params.notify_customer !== undefined) body.notify_customer = params.notify_customer;
+
+    const path = `/api/v3/admin/orders/${encodeURIComponent(orderId.trim())}/cancel`;
+    const data = await this.requestJson('PATCH', path, body, auth, undefined, params.signal);
+    const parsed = SpreeOrderSchema.safeParse(data);
+    if (!parsed.success) {
+      throw new SpreeApiError(502, 'Invalid order payload returned by Spree Admin API', {
+        issues: parsed.error.issues,
+      });
+    }
+    return parsed.data;
+  }
+
+  async createOrderRefund(
+    auth: SpreeRequestAuth,
+    orderId: string,
+    params: {
+      payment_id: string;
+      amount: string;
+      refund_reason_id?: string;
+      signal?: AbortSignal;
+    }
+  ): Promise<SpreeRefund> {
+    if (auth.mode !== 'user_jwt') {
+      throw new SpreeApiError(401, 'Authenticated user_jwt mode is required for Spree write operations');
+    }
+    const body: Record<string, unknown> = {
+      payment_id: params.payment_id,
+      amount: params.amount,
+    };
+    if (params.refund_reason_id !== undefined) body.refund_reason_id = params.refund_reason_id;
+
+    const path = `/api/v3/admin/orders/${encodeURIComponent(orderId.trim())}/refunds`;
+    const data = await this.requestJson('POST', path, body, auth, undefined, params.signal);
+    const parsed = SpreeRefundSchema.safeParse(data);
+    if (!parsed.success) {
+      throw new SpreeApiError(502, 'Invalid refund payload returned by Spree Admin API', {
+        issues: parsed.error.issues,
+      });
+    }
+    return parsed.data;
+  }
+
   private buildQueryString(params: {
     page?: number;
     limit?: number;
@@ -283,7 +411,7 @@ export class SpreeClient {
   }
 
   private async requestJson(
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'PATCH',
     path: string,
     body: unknown,
     auth: SpreeRequestAuth,

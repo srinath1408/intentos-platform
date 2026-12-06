@@ -85,17 +85,21 @@ describe('Phase 6B Workflow Orchestration', () => {
       ])
     ).toThrow(ValidationError);
 
+    registry.register({
+      id: 'op.write',
+      kind: 'write',
+      description: 'write op',
+      requiredPermissions: [],
+      inputSchema: z.object({}),
+      outputSchema: z.object({}),
+      execute: async () => ({}),
+    });
+
     expect(() =>
-      registry.register({
-        id: 'op.write',
-        kind: 'write' as unknown as 'read',
-        description: 'bad',
-        requiredPermissions: [],
-        inputSchema: z.object({}),
-        outputSchema: z.object({}),
-        execute: async () => ({}),
-      })
-    ).toThrow();
+      engine.validatePlan([
+        { id: 'w1', operation: 'op.write', dependsOn: [], input: {}, onError: 'fail' },
+      ])
+    ).toThrow(ValidationError);
   });
 
   it('executes full prioritized_fulfillment_plan with verified filters, prioritization, and history recording', async () => {

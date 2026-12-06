@@ -282,3 +282,16 @@ export const SpreeStockLevelListResponseSchema = z.object({
 });
 
 export type SpreeStockLevelListResponse = z.infer<typeof SpreeStockLevelListResponseSchema>;
+
+export const SpreeRefundSchema = z
+  .object({
+    id: z.string().min(1),
+    amount: z.union([z.string(), z.number()]),
+    payment_id: z.string().nullable().optional(),
+    transaction_id: z.string().nullable().optional(),
+    created_at: z.string().optional(),
+    updated_at: z.string().optional(),
+  })
+  .passthrough();
+
+export type SpreeRefund = z.infer<typeof SpreeRefundSchema>;

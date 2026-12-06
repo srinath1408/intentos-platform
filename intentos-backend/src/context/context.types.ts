@@ -6,6 +6,8 @@ export type ContextIntentName =
   | 'investigate_orders'
   | 'investigate_payments'
   | 'execute_workflow'
+  | 'action_preview'
+  | 'action_execution'
   | 'clarification_required';
 
 export type ContextActiveSubject = Exclude<ContextIntentName, 'clarification_required'>;

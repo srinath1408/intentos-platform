@@ -165,7 +165,7 @@ describe('Phase 8: LLM Language Adapter & 48h Persistent Conversation History', 
       .set('X-IntentOS-Auth-Mode', 'user_jwt')
       .set('Authorization', `Bearer ${JWT_A}`)
       .set('X-Spree-Store-Id', 'store_1')
-      .send({ prompt: 'Refund order R1072 now' });
+      .send({ prompt: 'Delete order R1072 now' });
     expect(mut.status).toBe(422);
     expect(llmFetch).toHaveBeenCalledTimes(0);
 

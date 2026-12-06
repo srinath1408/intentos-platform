@@ -3,7 +3,7 @@ import { WorkflowStepResult } from '../types/intent.js';
 export interface WorkflowRunRecord {
   workflow_run_id: string;
   workflow_type: string;
-  status: 'completed' | 'partial' | 'failed';
+  status: 'completed' | 'partial' | 'failed' | 'uncertain';
   spree_auth_mode: 'user_jwt' | 'service_api_key' | 'admin_bearer_token';
   started_at: string;
   completed_at: string;

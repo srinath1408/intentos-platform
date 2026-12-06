@@ -196,6 +196,37 @@ export function toAppendTurnInput(
       };
     }
 
+    case 'action_preview': {
+      return {
+        intent: 'action_preview',
+        normalizedParams: {
+          action_id: response.action_id,
+          action_type: response.action_type,
+          order_number: response.target.order_number,
+        },
+        resultType: 'action_preview',
+        entityRefs: [],
+        resultOrdering: [response.target.order_number],
+        pendingClarification: null,
+      };
+    }
+
+    case 'action_execution': {
+      return {
+        intent: 'action_execution',
+        normalizedParams: {
+          action_id: response.action_id,
+          action_type: response.action_type,
+          status: response.status,
+          order_number: response.target.order_number,
+        },
+        resultType: 'action_execution',
+        entityRefs: [],
+        resultOrdering: [response.target.order_number],
+        pendingClarification: null,
+      };
+    }
+
     case 'clarification_required': {
       if (action.intent !== 'clarification_required') {
         throw new Error('Expected clarification_required action');

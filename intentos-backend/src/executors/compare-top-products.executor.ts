@@ -14,7 +14,7 @@ import {
 import { IntentOsAuthContext } from '../middleware/auth.js';
 import { VerifiedUserPrincipal } from '../types/auth.js';
 import { ProductIntelligenceResponse, RankedProductComparison } from '../types/intent.js';
-import { SpreeReportingRow, SpreeStore } from '../types/spree.js';
+import { SpreeMe, SpreeReportingRow, SpreeStore } from '../types/spree.js';
 
 const REPORTING_MAX_LIMIT = 1000;
 
@@ -178,7 +178,7 @@ export class CompareTopProductsExecutor {
 
   async resolveVerifiedPrincipal(
     authContext: Extract<IntentOsAuthContext, { mode: 'user_jwt' }>
-  ): Promise<{ store: SpreeStore; principal: VerifiedUserPrincipal }> {
+  ): Promise<{ store: SpreeStore; me: SpreeMe; principal: VerifiedUserPrincipal }> {
     const requestAuth: SpreeRequestAuth = {
       mode: 'user_jwt',
       userJwt: authContext.userJwt,
@@ -191,6 +191,7 @@ export class CompareTopProductsExecutor {
 
     return {
       store,
+      me,
       principal: {
         storeId: store.id,
         verifiedUserId: me.user.id,

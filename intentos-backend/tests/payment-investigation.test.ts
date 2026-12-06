@@ -102,12 +102,9 @@ describe('Phase 4A Payment Investigation', () => {
       });
     });
 
-    it('rejects unsupported payment mutations (refund, capture, void, cancel, create, delete)', () => {
+    it('rejects unsupported payment mutations (void, create, delete)', () => {
       const mutations = [
-        'Refund payment on order R1072',
-        'Capture payment py_123 on order R1072',
         'Void payment on order R1067',
-        'Cancel order R1072',
         'Create a new payment for order R1072',
         'Delete payment R1072-P1',
       ];

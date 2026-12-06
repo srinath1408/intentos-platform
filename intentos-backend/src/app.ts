@@ -5,6 +5,7 @@ import { ConversationContextStore } from './context/context.types.js';
 import { FollowUpResolver } from './context/follow-up-resolver.js';
 import { SqliteConversationContextStore } from './context/sqlite-context.store.js';
 import { CompareTopProductsExecutor } from './executors/compare-top-products.executor.js';
+import { ControlledActionExecutor } from './executors/controlled-action.executor.js';
 import { OrderInvestigationExecutor } from './executors/order-investigation.executor.js';
 import { PaymentInvestigationExecutor } from './executors/payment-investigation.executor.js';
 import { WorkflowExecutor } from './executors/workflow.executor.js';
@@ -14,6 +15,7 @@ import { requireServiceAuth } from './middleware/auth.js';
 import { errorHandler } from './middleware/error-handler.js';
 import { createIntentOsRouter } from './routes/intent-os.routes.js';
 import { IntentOsService } from './services/intent-os.service.js';
+import { SqliteWorkflowActionStore } from './workflows/workflow-action.store.js';
 
 export interface AppDependencies {
   config: AppConfig;
@@ -50,13 +52,16 @@ export function createApp({ config, spreeClient, contextStore, llmAdapter }: App
   const paymentExecutor = new PaymentInvestigationExecutor(client);
   const orderExecutor = new OrderInvestigationExecutor(client);
   const workflowExecutor = new WorkflowExecutor(client);
+  const dbPath =
+    config.CONVERSATION_DB_PATH ??
+    (config.NODE_ENV === 'test' ? ':memory:' : 'data/intentos-conversations.sqlite');
   const store =
     contextStore ??
     new SqliteConversationContextStore({
-      dbPath:
-        config.CONVERSATION_DB_PATH ??
-        (config.NODE_ENV === 'test' ? ':memory:' : 'data/intentos-conversations.sqlite'),
+      dbPath,
     });
+  const actionStore = new SqliteWorkflowActionStore({ dbPath });
+  const controlledActionExecutor = new ControlledActionExecutor(client, actionStore);
   const adapter =
     llmAdapter ??
     new LlmIntentAdapter({
@@ -72,7 +77,8 @@ export function createApp({ config, spreeClient, contextStore, llmAdapter }: App
     workflowExecutor,
     store,
     new FollowUpResolver(),
-    adapter
+    adapter,
+    controlledActionExecutor
   );
 
   app.use('/api/intent-os', requireServiceAuth(config.INTENTOS_API_TOKEN), createIntentOsRouter(service));

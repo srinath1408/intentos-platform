@@ -12,6 +12,10 @@ import {
   TimePreset,
 } from './schemas/compare-top-products.schema.js';
 import {
+  ControlledActionType,
+  ProposeActionIntentSchema,
+} from './schemas/controlled-action.schema.js';
+import {
   buildPrioritizedFulfillmentPlanSteps,
   ExecuteWorkflowAction,
   ExecuteWorkflowActionSchema,
@@ -80,15 +84,34 @@ const UNSUPPORTED_TIME_PATTERNS: RegExp[] = [
   /\b20\d{2}-\d{2}(?:-\d{2})?\b/i,
 ];
 
+const CONTROLLED_FULFILL_ACTION_PATTERN =
+  /\b(?:fulfill|ship)\b(?:\s+(?:the\s+)?)?(?:order|fulfillment|shipment)?/i;
+const CONTROLLED_CAPTURE_ACTION_PATTERN =
+  /\bcapture\b(?:\s+(?:the\s+)?)?(?:payment|authorized\s+payment|funds)?/i;
+const CONTROLLED_CANCEL_ACTION_PATTERN =
+  /\bcancel\b(?:\s+(?:the\s+)?)?(?:order)?/i;
+const CONTROLLED_REFUND_ACTION_PATTERN =
+  /\b(?:create\s+(?:a\s+)?)?refund\b/i;
+const TRACKING_NUMBER_PATTERN =
+  /\btracking(?:\s+(?:number|code|#))?(?:\s+is|\s*:|\s+)?\s*([A-Za-z0-9_-]{4,64})\b/i;
+const TRACKING_CARRIER_PATTERN =
+  /\bcarrier(?:\s+is|\s*:|\s+)?\s*([A-Za-z0-9_-]{2,40})\b/i;
+const ACTION_AMOUNT_PATTERN = /(?:₹|INR|USD|EUR|GBP|\$)\s*(\d+(?:\.\d{1,2})?)/i;
+
 export class DeterministicIntentInterpreter implements IntentInterpreter {
   interpret(prompt: string): IntentAction {
     const normalized = prompt.trim().replace(/\s+/g, ' ');
 
-    if (
-      !normalized ||
-      DISALLOWED_MUTATION_PATTERN.test(normalized) ||
-      DISALLOWED_DOMAIN_PATTERN.test(normalized)
-    ) {
+    if (!normalized || DISALLOWED_DOMAIN_PATTERN.test(normalized)) {
+      throw this.unsupportedError();
+    }
+
+    const controlledAction = this.tryInterpretControlledAction(normalized);
+    if (controlledAction) {
+      return controlledAction;
+    }
+
+    if (DISALLOWED_MUTATION_PATTERN.test(normalized)) {
       throw this.unsupportedError();
     }
 
@@ -463,6 +486,74 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
         'Summarize payment outcomes this month.',
         'Compare best-selling products this month.',
       ],
+    });
+  }
+
+  private tryInterpretControlledAction(normalized: string): IntentAction | null {
+    // Reject mixed destructive verbs (e.g. delete/drop/void/create/update) before matching controlled actions.
+    if (/\b(delete|remove|drop|select\s+\*|insert|create\s+(?!refund)|update|edit|modify|void|charge|repay|retry\s+(?:the\s+)?payment)\b/i.test(normalized)) {
+      return null;
+    }
+
+    let actionType: ControlledActionType | null = null;
+    if (CONTROLLED_REFUND_ACTION_PATTERN.test(normalized) && !/\b(?:cancel|unpaid|failed)\b/i.test(normalized)) {
+      actionType = 'create_refund';
+    } else if (CONTROLLED_CANCEL_ACTION_PATTERN.test(normalized) && !/\b(?:canceled|cancelled)\b/i.test(normalized)) {
+      actionType = 'cancel_order';
+    } else if (CONTROLLED_CAPTURE_ACTION_PATTERN.test(normalized)) {
+      actionType = 'capture_payment';
+    } else if (
+      CONTROLLED_FULFILL_ACTION_PATTERN.test(normalized) &&
+      !/\b(?:unfulfilled|awaiting\s+shipment|prioritized\s+fulfillment\s+plan|fulfillment\s+plan)\b/i.test(normalized)
+    ) {
+      actionType = 'fulfill_order';
+    }
+
+    if (!actionType) {
+      return null;
+    }
+
+    const orderMatch = normalized.match(ORDER_ID_IN_PROMPT_PATTERN);
+    if (!orderMatch?.[1]) {
+      if (/\b(all|every|bulk|multiple|yesterday|today|this\s+month|last\s+month)\b/i.test(normalized)) {
+        return null;
+      }
+      return ClarificationActionSchema.parse({
+        intent: 'clarification_required',
+        status: 'clarification_required',
+        code: 'missing_required_parameter',
+        question: `Which order should I prepare a "${actionType}" preview for?`,
+        missing_fields: ['orderIdentifier'],
+        possible_interpretations: [],
+        suggested_prompts: [
+          actionType === 'fulfill_order'
+            ? 'Fulfill order R1072'
+            : actionType === 'capture_payment'
+              ? 'Capture payment for order R1072'
+              : actionType === 'cancel_order'
+                ? 'Cancel order R1072'
+                : 'Refund order R1072',
+        ],
+      });
+    }
+
+    const orderIdentifier = orderMatch[1].toUpperCase().startsWith('R')
+      ? orderMatch[1].toUpperCase()
+      : orderMatch[1];
+
+    const trackingMatch = normalized.match(TRACKING_NUMBER_PATTERN);
+    const carrierMatch = normalized.match(TRACKING_CARRIER_PATTERN);
+    const amountMatch = normalized.match(ACTION_AMOUNT_PATTERN);
+
+    return ProposeActionIntentSchema.parse({
+      intent: 'propose_action',
+      actionType,
+      orderIdentifier,
+      ...(actionType === 'fulfill_order' && trackingMatch?.[1] ? { tracking: trackingMatch[1] } : {}),
+      ...(actionType === 'fulfill_order' && carrierMatch?.[1] ? { trackingCarrier: carrierMatch[1] } : {}),
+      ...(amountMatch?.[1] && (actionType === 'capture_payment' || actionType === 'create_refund')
+        ? { amount: Number(amountMatch[1]) }
+        : {}),
     });
   }
 

@@ -23,6 +23,17 @@ const MessagesQuerySchema = z.object({
   before_sequence: z.coerce.number().int().min(1).optional(),
 });
 
+const ActionParamsSchema = z.object({
+  actionId: z.string().min(1, 'actionId is required'),
+});
+
+const ConfirmActionBodySchema = z
+  .object({
+    payload_hash: z.string().min(1).optional(),
+  })
+  .optional()
+  .default({});
+
 export function createIntentOsRouter(service: IntentOsService): Router {
   const router = Router();
 
@@ -67,6 +78,49 @@ export function createIntentOsRouter(service: IntentOsService): Router {
         limit,
         beforeSequence: before_sequence,
       });
+      res.status(200).json(result);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/actions/:actionId/confirm', async (req, res, next) => {
+    try {
+      const authContext = getAuthContext(res);
+      if (!authContext) {
+        throw new UnauthorizedError('Authentication required');
+      }
+      const { actionId } = ActionParamsSchema.parse(req.params);
+      const { payload_hash } = ConfirmActionBodySchema.parse(req.body);
+      const result = await service.confirmAction(actionId, authContext, payload_hash);
+      res.status(200).json(result);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/actions/:actionId/cancel', async (req, res, next) => {
+    try {
+      const authContext = getAuthContext(res);
+      if (!authContext) {
+        throw new UnauthorizedError('Authentication required');
+      }
+      const { actionId } = ActionParamsSchema.parse(req.params);
+      const result = await service.cancelAction(actionId, authContext);
+      res.status(200).json(result);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get('/actions', async (req, res, next) => {
+    try {
+      const authContext = getAuthContext(res);
+      if (!authContext) {
+        throw new UnauthorizedError('Authentication required');
+      }
+      const { limit, offset } = ListConversationsQuerySchema.parse(req.query);
+      const result = await service.listActionHistory(authContext, { limit, offset });
       res.status(200).json(result);
     } catch (error) {
       next(error);

@@ -266,4 +266,79 @@ describe('WorkflowResults in IntentOsView', () => {
     expect(html).toContain('scanned 250 of 310 matching orders')
     expect(html).toContain('No unfulfilled orders matched the workflow threshold and period.')
   })
+
+  it('preserves valid plan items and marks unknown fields when payment, stock, or both optional enrichments are unavailable', () => {
+    const paymentUnavailable: WorkflowExecutionResponse = {
+      ...BASE_WORKFLOW_RESPONSE,
+      status: 'partial',
+      steps: [
+        BASE_WORKFLOW_RESPONSE.steps[0]!,
+        {
+          ...BASE_WORKFLOW_RESPONSE.steps[1]!,
+          status: 'failed',
+          error: { status_code: 403, code: 'spree_api_error', message: 'Forbidden' },
+        },
+        BASE_WORKFLOW_RESPONSE.steps[2]!,
+        BASE_WORKFLOW_RESPONSE.steps[3]!,
+      ],
+      result: {
+        ...BASE_WORKFLOW_RESPONSE.result!,
+        plan_items: [
+          {
+            ...BASE_WORKFLOW_RESPONSE.result!.plan_items[0]!,
+            payment_ready: null,
+            payment_readiness: 'unknown_unverified',
+          },
+        ],
+      },
+    }
+
+    const paymentHtml = renderToStaticMarkup(
+      <IntentOsView prompt="Build a prioritized fulfilment plan" isPending={false} errorMessage={null} data={paymentUnavailable} />
+    )
+    expect(paymentHtml).toContain('Partial results available')
+    expect(paymentHtml).toContain('R1076')
+    expect(paymentHtml).toContain('Payment readiness unknown')
+    expect(paymentHtml).toContain('Stock: In stock')
+    expect(paymentHtml).toContain('Unavailable')
+
+    const bothUnavailable: WorkflowExecutionResponse = {
+      ...BASE_WORKFLOW_RESPONSE,
+      status: 'partial',
+      steps: [
+        BASE_WORKFLOW_RESPONSE.steps[0]!,
+        {
+          ...BASE_WORKFLOW_RESPONSE.steps[1]!,
+          status: 'failed',
+          error: { status_code: 403, code: 'spree_api_error', message: 'Forbidden' },
+        },
+        {
+          ...BASE_WORKFLOW_RESPONSE.steps[2]!,
+          status: 'failed',
+          error: { status_code: 403, code: 'spree_api_error', message: 'Forbidden' },
+        },
+        BASE_WORKFLOW_RESPONSE.steps[3]!,
+      ],
+      result: {
+        ...BASE_WORKFLOW_RESPONSE.result!,
+        plan_items: [
+          {
+            ...BASE_WORKFLOW_RESPONSE.result!.plan_items[0]!,
+            payment_ready: null,
+            payment_readiness: 'unknown_unverified',
+            stock_status: 'unknown',
+          },
+        ],
+      },
+    }
+
+    const bothHtml = renderToStaticMarkup(
+      <IntentOsView prompt="Build a prioritized fulfilment plan" isPending={false} errorMessage={null} data={bothUnavailable} />
+    )
+    expect(bothHtml).toContain('Partial results available')
+    expect(bothHtml).toContain('R1076')
+    expect(bothHtml).toContain('Payment readiness unknown')
+    expect(bothHtml).toContain('Stock: Unknown')
+    expect(bothHtml).toContain('verify payment readiness and check inventory stock availability')
+  })
 })

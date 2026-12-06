@@ -948,4 +948,131 @@ describe('Phase 6B Workflow Orchestration', () => {
     ).rejects.toMatchObject({ statusCode: 403 });
     expect(paymentFetchCalls).toBe(1);
   });
+
+  it('interprets "Build a prioritized fulfilment plan" in auto and fulfillment tracks and handles complete, partial, and failed enrichments', async () => {
+    for (const promptText of [
+      'Build a prioritized fulfilment plan',
+      'Build a prioritized fulfillment plan',
+      'Create a prioritized fulfilment plan',
+    ]) {
+      const autoAction = interpreter.interpret(promptText);
+      expect(autoAction).toMatchObject({
+        intent: 'execute_workflow',
+        workflowType: 'prioritized_fulfillment_plan',
+      });
+      const fulfillmentAction = interpreter.interpret(promptText, { track: 'fulfillment' });
+      expect(fulfillmentAction).toMatchObject({
+        intent: 'execute_workflow',
+        workflowType: 'prioritized_fulfillment_plan',
+      });
+    }
+
+    const ordersPayload = {
+      data: [
+        {
+          id: 'or_1',
+          number: 'R7001',
+          status: 'complete',
+          payment_status: 'paid',
+          fulfillment_status: 'unfulfilled',
+          total: '6500',
+          currency: 'INR',
+          created_at: '2026-12-01T08:00:00Z',
+          items: [{ id: 'li_1', name: 'Jacket', quantity: 2, variant_id: 'var_1', currency: 'INR', price: '3250', total: '6500' }],
+        },
+      ],
+      meta: { count: 1, page: 1, limit: 50, pages: 1 },
+    };
+
+    const runWithResponses = async (opts: {
+      ordersStatus?: number;
+      paymentsStatus?: number;
+      stockStatus?: number;
+    }) => {
+      const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/v3/admin/orders/or_1/payments')) {
+          if ((opts.paymentsStatus ?? 200) !== 200) {
+            return jsonResponse(opts.paymentsStatus!, { error: 'Forbidden' });
+          }
+          return jsonResponse(200, {
+            data: [{ id: 'py_1', number: 'P1', status: 'completed', amount: '6500', created_at: '2026-12-01T08:01:00Z' }],
+          });
+        }
+        if (url.includes('/api/v3/admin/orders')) {
+          if ((opts.ordersStatus ?? 200) !== 200) {
+            return jsonResponse(opts.ordersStatus!, { error: 'Forbidden' });
+          }
+          return jsonResponse(200, ordersPayload);
+        }
+        if (url.includes('/api/v3/admin/stock_levels')) {
+          if ((opts.stockStatus ?? 200) !== 200) {
+            return jsonResponse(opts.stockStatus!, { error: 'Forbidden' });
+          }
+          return jsonResponse(200, {
+            data: [{ id: 'sl_1', variant_id: 'var_1', available_count: 5, count_on_hand: 5, backorderable: false }],
+          });
+        }
+        return jsonResponse(404, { error: 'Not found' });
+      });
+
+      const client = new SpreeClient({
+        baseUrl: 'http://localhost:3000',
+        fetchFn: fetchFn as unknown as typeof fetch,
+      });
+      const executor = new WorkflowExecutor(client, new WorkflowHistoryStore());
+      const action = interpreter.interpret('Build a prioritized fulfilment plan');
+      if (action.intent !== 'execute_workflow') throw new Error('Expected execute_workflow');
+      return executor.execute(
+        action,
+        { mode: 'user_jwt', userJwt: 'jwt', storeId: 'store_1', jwtVerified: false },
+        STORE_FIXTURE
+      );
+    };
+
+    // 1. Complete plan
+    const complete = await runWithResponses({});
+    expect(complete.status).toBe('completed');
+    expect((complete.result as any).plan_items[0]).toMatchObject({
+      order_number: 'R7001',
+      payment_ready: true,
+      payment_readiness: 'paid',
+      stock_status: 'in_stock',
+    });
+
+    // 2. Payment enrichment unavailable (403)
+    const noPayment = await runWithResponses({ paymentsStatus: 403 });
+    expect(noPayment.status).toBe('partial');
+    expect((noPayment.result as any).plan_items[0]).toMatchObject({
+      order_number: 'R7001',
+      payment_ready: null,
+      payment_readiness: 'unknown_unverified',
+      stock_status: 'in_stock',
+    });
+
+    // 3. Stock enrichment unavailable (403)
+    const noStock = await runWithResponses({ stockStatus: 403 });
+    expect(noStock.status).toBe('partial');
+    expect((noStock.result as any).plan_items[0]).toMatchObject({
+      order_number: 'R7001',
+      payment_ready: true,
+      payment_readiness: 'paid',
+      stock_status: 'unknown',
+    });
+
+    // 4. Both payment and stock unavailable (403)
+    const neither = await runWithResponses({ paymentsStatus: 403, stockStatus: 403 });
+    expect(neither.status).toBe('partial');
+    expect((neither.result as any).plan_items[0]).toMatchObject({
+      order_number: 'R7001',
+      payment_ready: null,
+      payment_readiness: 'unknown_unverified',
+      stock_status: 'unknown',
+    });
+
+    // 5. Required order-discovery failure (403)
+    await expect(runWithResponses({ ordersStatus: 403 })).rejects.toMatchObject({
+      statusCode: 403,
+    });
+  });
 });

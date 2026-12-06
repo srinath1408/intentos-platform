@@ -70,13 +70,16 @@ const PRODUCT_SIGNAL_PATTERN =
 const PAYMENT_SIGNAL_PATTERN =
   /\b(payments?|payment\s+attempts?|payment\s+failures?|failed\s+payments?|declined\s+payments?|rejected\s+payments?|bounced\s+payments?|recovered\s+payments?|payment\s+(?:errors?|health|metrics|volume)|retried|retries|voided|gateway|response\s+codes?|avs|cvv|unpaid)\b/i;
 
+const PRIORITIZED_FULFILLMENT_PLAN_PATTERN =
+  /\b(?:prioritized\s+fulfill?ment\s+plan|fulfill?ment\s+plan|prioritize\s+(?:unfulfilled\s+)?orders)\b/i;
+
 const ORDER_SIGNAL_PATTERN =
-  /\b(orders?|fulfillments?|fulfilled|unfulfilled|shipments?|shipped|dispatched|tracking|line[- ]items?|awaiting\s+(?:shipment|dispatch)|waiting\s+to\s+(?:be\s+shipped|go\s+out)|waiting\s+for\s+shipment|ready\s+to\s+(?:ship|go\s+out)|ready\s+for\s+dispatch|not\s+(?:yet\s+)?dispatched|yet\s+to\s+be\s+dispatched|have(?:n't|\s+not)\s+been\s+fulfilled|not\s+(?:yet\s+)?fulfilled|yet\s+to\s+be\s+fulfilled|pending\s+(?:processing|fulfillment)|need(?:s)?\s+to\s+(?:be\s+)?process(?:ed)?|still\s+need\s+to\s+process(?:ed)?|not\s+(?:yet\s+)?processed|canceled|cancelled)\b/i;
+  /\b(orders?|fulfill?ments?|fulfill?ed|unfulfill?ed|shipments?|shipped|dispatched|tracking|line[- ]items?|awaiting\s+(?:shipment|dispatch)|waiting\s+to\s+(?:be\s+shipped|go\s+out)|waiting\s+for\s+shipment|ready\s+to\s+(?:ship|go\s+out)|ready\s+for\s+dispatch|not\s+(?:yet\s+)?dispatched|yet\s+to\s+be\s+dispatched|have(?:n't|\s+not)\s+been\s+fulfill?ed|not\s+(?:yet\s+)?fulfill?ed|yet\s+to\s+be\s+fulfill?ed|pending\s+(?:processing|fulfill?ment)|need(?:s)?\s+to\s+(?:be\s+)?process(?:ed)?|still\s+need\s+to\s+process(?:ed)?|not\s+(?:yet\s+)?processed|canceled|cancelled)\b/i;
 
 const ORDER_ID_IN_PROMPT_PATTERN = /\b(R\d+|or_[A-Za-z0-9]+)\b/i;
 
 const EXPLICIT_ORDER_DETAIL_PATTERN =
-  /\b(show|get|view|fetch|find|lookup|look\s+up|details?|status|fulfillment|fulfillments|shipping|shipment|shipments|tracking|line[- ]items?|items?|where\s+is)\b/i;
+  /\b(show|get|view|fetch|find|lookup|look\s+up|details?|status|fulfill?ment|fulfill?ments|shipping|shipment|shipments|tracking|line[- ]items?|items?|where\s+is)\b/i;
 
 const AMBIGUOUS_INVESTIGATION_VERB_PATTERN =
   /\b(investigate|check|inspect|analyze|analyse|review|examine|look\s+into)\b/i;
@@ -139,9 +142,7 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
     }
 
     const isReadOnlyFulfillmentPlanPhrase =
-      /\b(?:prioritized\s+fulfillment\s+plan|fulfillment\s+plan|prioritize\s+(?:unfulfilled\s+)?orders)\b/i.test(
-        normalized
-      ) &&
+      PRIORITIZED_FULFILLMENT_PLAN_PATTERN.test(normalized) &&
       !/\b(delete|remove|drop|select\s+\*|insert|update|edit|modify|void|charge|repay|retry\s+(?:the\s+)?payment|cancel|refund|capture|ship|fulfill|deliver)\b/i.test(
         normalized
       );
@@ -157,7 +158,7 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
       }
     }
 
-    if (!options?.track) {
+    if (!options?.track || (options.track as string) === 'auto') {
       return this.interpretStandalone(normalized);
     }
 
@@ -210,11 +211,7 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
       return this.buildAttentionOrdersClarification();
     }
 
-    if (
-      /\b(?:prioritized\s+fulfillment\s+plan|fulfillment\s+plan|prioritize\s+(?:unfulfilled\s+)?orders)\b/i.test(
-        normalized
-      )
-    ) {
+    if (PRIORITIZED_FULFILLMENT_PLAN_PATTERN.test(normalized)) {
       return this.interpretWorkflow(normalized);
     }
 

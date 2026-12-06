@@ -525,7 +525,8 @@ describe('IntentOS Dashboard Integration', () => {
 
     expect(closedPanelHtml).toContain('Conversation history')
     expect(closedPanelHtml).toContain('New Conversation')
-    expect(closedPanelHtml).toContain('Close active conversation')
+    expect(closedPanelHtml).not.toContain('Close active conversation')
+    expect(closedPanelHtml).not.toContain('>Close<')
     expect(closedPanelHtml).toContain('sticky bottom-0')
     expect(closedPanelHtml).toContain('pb-6')
     expect(closedPanelHtml).toContain('Scroll to latest message')
@@ -797,5 +798,26 @@ describe('IntentOS Dashboard Integration', () => {
 
     expect(enLocale.admin.auth.login.title).toBe('Sign in to IntentOS')
     expect(enLocale.admin.auth.login.subtitle).not.toMatch(/spree/i)
+  })
+
+  it('renders a fresh welcome workspace when New Conversation resets active state without auto-submitting', () => {
+    const freshHtml = renderToStaticMarkup(
+      <IntentOsView
+        prompt=""
+        isPending={false}
+        errorMessage={null}
+        data={null}
+        activeContextId={null}
+        selectedTrack="auto"
+        messages={[]}
+        onNewConversation={() => {}}
+      />
+    )
+
+    expect(freshHtml).toContain('Welcome to IntentOS.')
+    expect(freshHtml).toContain('New Conversation')
+    expect(freshHtml).not.toContain('Close active conversation')
+    expect(freshHtml).toContain('Auto')
+    expect(freshHtml).not.toContain('Top Ranked Products')
   })
 })

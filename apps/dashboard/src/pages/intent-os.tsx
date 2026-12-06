@@ -641,29 +641,6 @@ export function IntentOsView({
           subtitle="Ask natural-language questions about product performance, payment outcomes and failures, or orders and fulfillment."
           actions={
             <div className="flex flex-wrap items-center gap-2">
-              {activeContextId && (onCloseConversation || onNewConversation) ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  title="Close active conversation (history is preserved)"
-                  aria-label="Close active conversation"
-                  onClick={onCloseConversation ?? onNewConversation}
-                >
-                  <svg
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                    className="mr-1.5 size-3.5 text-muted-foreground"
-                    aria-hidden="true"
-                  >
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M4 4l8 8M12 4l-8 8" />
-                  </svg>
-                  Close
-                </Button>
-              ) : null}
-
               {onNewConversation ? (
                 <Button
                   type="button"
@@ -1348,8 +1325,11 @@ export function IntentOsPage() {
     setValidationError(null)
     try {
       const page = await fetchIntentOsConversationMessages(contextId)
+      mutation.reset()
       setActiveContextId(page.context.context_id)
       setSelectedTrack(page.context.active_track ?? 'auto')
+      setExpandedOrders([])
+      setOutcomeFilter('all')
       setActionError(null)
       setNetworkRetryError(null)
       setRetryingFailedAssistantId(null)
@@ -1403,9 +1383,12 @@ export function IntentOsPage() {
   }
 
   function handleNewConversation() {
+    mutation.reset()
     setActiveContextId(null)
     setSelectedTrack('auto')
     setMessages([])
+    setExpandedOrders([])
+    setOutcomeFilter('all')
     setFailedTurnsByContext((prev) => {
       if (!prev.__new__) return prev
       const next = { ...prev }
@@ -1422,6 +1405,7 @@ export function IntentOsPage() {
     setShowScrollToLatest(false)
     userScrolledUpRef.current = false
     setPrompt('')
+    composerRef.current?.focus()
   }
 
   function handleToggleOrder(orderNumber: string) {
@@ -1530,7 +1514,6 @@ export function IntentOsPage() {
       onBackToRecentConversations={() => setHistoryMode('recent')}
       onLoadMoreConversations={() => void handleLoadMoreConversations()}
       onNewConversation={handleNewConversation}
-      onCloseConversation={handleNewConversation}
       onRetryConversations={() => void refreshConversations(historyMode === 'all' ? 20 : 5)}
       onSelectConversation={(cid) => void handleSelectConversation(cid)}
       onLoadOlderMessages={() => void handleLoadOlderMessages()}

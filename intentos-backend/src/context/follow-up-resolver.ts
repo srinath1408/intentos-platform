@@ -16,7 +16,11 @@ import {
 } from '../intents/schemas/investigate-orders.schema.js';
 import { InvestigatePaymentsActionSchema } from '../intents/schemas/investigate-payments.schema.js';
 import { VerifiedUserPrincipal } from '../types/auth.js';
-import { ConversationContext, ConversationTurn } from './context.types.js';
+import {
+  ConversationContext,
+  ConversationTurn,
+  ExplicitInvestigationTrack,
+} from './context.types.js';
 
 const DISALLOWED_MUTATION_PATTERN =
   /\b(delete|remove|cancel|refund|capture|void|create|update|edit|modify|drop|select\s+\*|insert|retry\s+(?:the\s+)?payment|charge|repay|ship|fulfill|deliver)\b/i;
@@ -79,6 +83,7 @@ export interface FollowUpResolveInput {
   context: ConversationContext | null;
   standaloneResult: { ok: true; action: IntentAction } | { ok: false; error: unknown };
   storeCurrency?: string;
+  activeTrack?: ExplicitInvestigationTrack | null;
 }
 
 export class FollowUpResolver {
@@ -86,17 +91,22 @@ export class FollowUpResolver {
     const normalized = input.prompt.trim().replace(/\s+/g, ' ');
 
     // 1. Always reject unsupported mutations and disallowed domains first.
-    const isStandaloneControlledAction =
-      input.standaloneResult.ok && input.standaloneResult.action.intent === 'propose_action';
+    const isAllowedStandaloneMutationOrDeliveryClarification =
+      input.standaloneResult.ok &&
+      (input.standaloneResult.action.intent === 'propose_action' ||
+        input.standaloneResult.action.intent === 'execute_workflow' ||
+        (input.standaloneResult.action.intent === 'clarification_required' &&
+          (input.standaloneResult.action.code === 'ambiguous_order_investigation' ||
+            input.standaloneResult.action.missing_fields.includes('investigation_track'))));
     if (
       !normalized ||
-      (!isStandaloneControlledAction && DISALLOWED_MUTATION_PATTERN.test(normalized)) ||
+      (!isAllowedStandaloneMutationOrDeliveryClarification && DISALLOWED_MUTATION_PATTERN.test(normalized)) ||
       DISALLOWED_DOMAIN_PATTERN.test(normalized)
     ) {
       return {
         outcome: 'unsupported_intent',
         reason:
-          'This prompt requests a mutation or an unsupported domain. IntentOS currently supports read-only product, payment, order, and fulfillment-plan operations.',
+          "I can't help with that request yet. Try asking about products, orders, payments, or fulfillment.",
       };
     }
 
@@ -146,7 +156,7 @@ export class FollowUpResolver {
       return {
         outcome: 'unsupported_intent',
         reason:
-          'Unable to interpret request without prior context. Please provide a complete product, order, payment, or fulfillment-plan query.',
+          'I need a little more detail to answer that. Try asking a complete question about products, orders, payments, or fulfillment.',
       };
     }
 
@@ -198,7 +208,7 @@ export class FollowUpResolver {
     return {
       outcome: 'unsupported_intent',
       reason:
-        'Unsupported follow-up request. Try specifying an amount filter, ranking criterion, or an ordinal reference to a previous result.',
+        "I couldn't connect that follow-up to the previous results. Try specifying a price filter, ranking metric, or item number.",
     };
   }
 

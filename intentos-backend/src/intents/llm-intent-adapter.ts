@@ -64,7 +64,7 @@ export class LlmIntentAdapter {
 
   async interpret(
     prompt: string,
-    hints?: { activeSubject?: string | null; storeCurrency?: string }
+    hints?: { activeSubject?: string | null; storeCurrency?: string; activeTrack?: string | null }
   ): Promise<LlmInterpretationResult> {
     if (!this.isConfigured) {
       return { ok: false, kind: 'unavailable', reason: 'LLM adapter is not configured' };
@@ -72,8 +72,8 @@ export class LlmIntentAdapter {
 
     const boundedPrompt = prompt.trim().slice(0, MAX_PROMPT_CHARS);
     const contextHint =
-      hints?.activeSubject || hints?.storeCurrency
-        ? `Context hints: activeSubject=${hints.activeSubject ?? 'none'}, storeCurrency=${hints.storeCurrency ?? 'unknown'}.\n`
+      hints?.activeSubject || hints?.storeCurrency || hints?.activeTrack
+        ? `Context hints: activeSubject=${hints.activeSubject ?? 'none'}, activeTrack=${hints.activeTrack ?? 'auto'}, storeCurrency=${hints.storeCurrency ?? 'unknown'}.\n`
         : '';
 
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(

@@ -15,6 +15,7 @@ import {
   ConversationMessageRecord,
   ConversationSummary,
   ConversationTurn,
+  ExplicitInvestigationTrack,
 } from './context.types.js';
 
 const MAX_MESSAGES_PER_CONTEXT = 40;
@@ -111,6 +112,7 @@ export class SqliteConversationContextStore implements ConversationHistoryStore 
         version: 1,
         turnCount: 0,
         activeSubject: null,
+        activeTrack: null,
         turns: [],
         pendingClarification: null,
       };
@@ -314,7 +316,7 @@ export class SqliteConversationContextStore implements ConversationHistoryStore 
 
     const rows = this.db
       .prepare(
-        `SELECT context_id, title, active_subject, turn_count, created_at, last_accessed_at, expires_at
+        `SELECT context_id, title, active_subject, turn_count, created_at, last_accessed_at, expires_at, context_json
          FROM contexts
          WHERE store_id = ? AND verified_user_id = ? AND expires_at > ?
          ORDER BY last_accessed_at DESC, created_at DESC
@@ -328,6 +330,7 @@ export class SqliteConversationContextStore implements ConversationHistoryStore 
       created_at: number;
       last_accessed_at: number;
       expires_at: number;
+      context_json: string;
     }>;
 
     const hasMore = rows.length > limit;
@@ -335,6 +338,7 @@ export class SqliteConversationContextStore implements ConversationHistoryStore 
       context_id: r.context_id,
       title: r.title,
       active_subject: r.active_subject,
+      active_track: this.extractActiveTrack(r.context_json),
       turn_count: Number(r.turn_count),
       created_at: new Date(Number(r.created_at)).toISOString(),
       last_accessed_at: new Date(Number(r.last_accessed_at)).toISOString(),
@@ -433,6 +437,7 @@ export class SqliteConversationContextStore implements ConversationHistoryStore 
           context_id: ctxRow.context_id,
           title: ctxRow.title,
           active_subject: ctxRow.active_subject,
+          active_track: existing.activeTrack ?? null,
           turn_count: Number(ctxRow.turn_count),
           created_at: new Date(Number(ctxRow.created_at)).toISOString(),
           last_accessed_at: new Date(now).toISOString(),
@@ -551,6 +556,9 @@ export class SqliteConversationContextStore implements ConversationHistoryStore 
               originatingTurnId: turnId,
             };
 
+    const nextActiveTrack =
+      turnInput.activeTrack !== undefined ? turnInput.activeTrack : (context.activeTrack ?? null);
+
     return this.enforceLimits({
       ...context,
       lastAccessedAt: now,
@@ -558,6 +566,7 @@ export class SqliteConversationContextStore implements ConversationHistoryStore 
       version: bumpVersion ? context.version + 1 : context.version,
       turnCount: nextSequence,
       activeSubject: nextActiveSubject,
+      activeTrack: nextActiveTrack,
       turns: [...context.turns, newTurn],
       pendingClarification: nextPendingClarification,
     });
@@ -592,6 +601,16 @@ export class SqliteConversationContextStore implements ConversationHistoryStore 
       }
     }
     return { ...context, turns };
+  }
+
+  private extractActiveTrack(contextJson: string | null): ExplicitInvestigationTrack | null {
+    if (!contextJson) return null;
+    try {
+      const parsed = ConversationContextSchema.safeParse(JSON.parse(contextJson));
+      return parsed.success ? (parsed.data.activeTrack ?? null) : null;
+    } catch {
+      return null;
+    }
   }
 
   private sweepExpiredInternal(now: number): number {

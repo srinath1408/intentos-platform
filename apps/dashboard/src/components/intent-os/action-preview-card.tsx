@@ -169,25 +169,25 @@ function getExecutionOutcomeCopy(data: ActionExecutionResponse): {
       case 'fulfill_order':
         return {
           title: 'Order successfully fulfilled',
-          description: `Order ${data.target.order_number} has been shipped and verified in Spree.`,
+          description: `Order ${data.target.order_number} has been shipped and verified.`,
           tone: 'success',
         }
       case 'capture_payment':
         return {
           title: 'Payment capture completed',
-          description: `Payment for order ${data.target.order_number} has been captured and verified in Spree.`,
+          description: `Payment for order ${data.target.order_number} has been captured and verified.`,
           tone: 'success',
         }
       case 'cancel_order':
         return {
           title: 'Order cancellation completed',
-          description: `Order ${data.target.order_number} has been cancelled and verified in Spree.`,
+          description: `Order ${data.target.order_number} has been cancelled and verified.`,
           tone: 'success',
         }
       case 'create_refund':
         return {
           title: 'Refund successfully issued',
-          description: `The refund for order ${data.target.order_number} has been recorded and verified in Spree.`,
+          description: `The refund for order ${data.target.order_number} has been recorded and verified.`,
           tone: 'success',
         }
     }

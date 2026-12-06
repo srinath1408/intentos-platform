@@ -1,15 +1,15 @@
 import { DeterministicIntentInterpreter } from './deterministic-intent-interpreter.js';
-import { IntentInterpreter } from './intent-interpreter.js';
+import { IntentInterpreter, InterpretOptions } from './intent-interpreter.js';
 import { IntentAction } from './schemas/intent-action.js';
 
 export class IntentParser implements IntentInterpreter {
   private readonly interpreter = new DeterministicIntentInterpreter();
 
-  interpret(prompt: string): IntentAction {
-    return this.interpreter.interpret(prompt);
+  interpret(prompt: string, options?: InterpretOptions): IntentAction {
+    return this.interpreter.interpret(prompt, options);
   }
 
-  parse(prompt: string): IntentAction {
-    return this.interpret(prompt);
+  parse(prompt: string, options?: InterpretOptions): IntentAction {
+    return this.interpret(prompt, options);
   }
 }

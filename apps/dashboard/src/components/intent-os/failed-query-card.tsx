@@ -15,12 +15,17 @@ import type { FailedQueryResponse } from '../../hooks/use-intent-os-query'
 export function FailedQueryCard({
   data,
   onEditAndRetry,
+  onSelectSuggestion,
+  isDisabled = false,
 }: {
   data: FailedQueryResponse
   onEditAndRetry?: (originalPrompt: string) => void
+  onSelectSuggestion?: (suggestedPrompt: string) => void
+  isDisabled?: boolean
 }) {
   const isUncertain = data.category === 'timeout_uncertain'
   const isAuth = data.category === 'authorization'
+  const suggestions = (data.suggestions ?? []).slice(0, 3)
 
   return (
     <Card>
@@ -50,8 +55,30 @@ export function FailedQueryCard({
         <p className="text-xs text-muted-foreground">
           {data.change_status === 'no_changes_confirmed'
             ? 'No business data was changed.'
-            : 'Outcome could not be verified. Please review the order in Spree before trying again.'}
+            : 'Outcome could not be verified. Please review the order before trying again.'}
         </p>
+
+        {suggestions.length > 0 ? (
+          <div className="space-y-1.5 border-t pt-2.5">
+            <p className="text-xs font-medium text-muted-foreground">Try instead:</p>
+            <div className="flex flex-wrap gap-1.5">
+              {suggestions.map((suggestion) => (
+                <Button
+                  key={suggestion.prompt}
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isDisabled}
+                  title={suggestion.prompt}
+                  onClick={() => onSelectSuggestion?.(suggestion.prompt)}
+                  className="h-auto py-1 text-xs font-normal"
+                >
+                  {suggestion.label}
+                </Button>
+              ))}
+            </div>
+          </div>
+        ) : null}
 
         {data.allow_edit_and_retry && onEditAndRetry ? (
           <div>
@@ -59,6 +86,7 @@ export function FailedQueryCard({
               type="button"
               variant="outline"
               size="sm"
+              disabled={isDisabled}
               onClick={() => onEditAndRetry(data.original_prompt)}
             >
               Edit and Retry

@@ -32,6 +32,7 @@ export interface ResponseContextMetadata {
   expires_at: string;
   turn_count: number;
   active_subject: string | null;
+  active_track?: 'products' | 'orders' | 'payments' | 'fulfillment' | null;
 }
 
 export interface ProductIntelligenceResponse {

@@ -132,4 +132,103 @@ describe('DeterministicIntentInterpreter & IntentParser', () => {
       UnsupportedIntentError
     );
   });
+
+  it('supports natural-language business synonyms for products, orders, and payments', () => {
+    expect(interpreter.interpret('orders not dispatched')).toMatchObject({
+      intent: 'investigate_orders',
+      mode: 'filter_orders',
+      filter: 'awaiting_shipment',
+    });
+    expect(interpreter.interpret('orders waiting to go out')).toMatchObject({
+      intent: 'investigate_orders',
+      mode: 'filter_orders',
+      filter: 'awaiting_shipment',
+    });
+    expect(interpreter.interpret('orders yet to be fulfilled')).toMatchObject({
+      intent: 'investigate_orders',
+      mode: 'filter_orders',
+      filter: 'unfulfilled',
+    });
+    expect(interpreter.interpret("products that aren't selling")).toMatchObject({
+      intent: 'compare_top_products',
+      sortBy: 'units_sold',
+      sortDirection: 'asc',
+    });
+    expect(interpreter.interpret('best performing items')).toMatchObject({
+      intent: 'compare_top_products',
+      sortBy: 'weighted_score',
+      sortDirection: 'desc',
+    });
+    expect(interpreter.interpret('declined payments this month')).toMatchObject({
+      intent: 'investigate_payments',
+      mode: 'failed_or_retried_orders',
+    });
+    expect(interpreter.interpret('payment errors this month')).toMatchObject({
+      intent: 'investigate_payments',
+      mode: 'failed_or_retried_orders',
+    });
+    expect(interpreter.interpret('how are orders doing this month?')).toMatchObject({
+      intent: 'investigate_orders',
+      mode: 'order_summary',
+    });
+    expect(interpreter.interpret('payment health this month')).toMatchObject({
+      intent: 'investigate_payments',
+      mode: 'summary',
+    });
+  });
+
+  it('returns structured clarifications for ambiguous business queries without guessing', () => {
+    const deliverClarification = interpreter.interpret('Orders left to deliver');
+    expect(deliverClarification).toMatchObject({
+      intent: 'clarification_required',
+      status: 'clarification_required',
+      code: 'ambiguous_order_investigation',
+      missing_fields: ['order_filter'],
+    });
+
+    for (const phrase of ['Payments pending', 'Payments that are still pending']) {
+      const pendingPayClarification = interpreter.interpret(phrase);
+      expect(pendingPayClarification).toMatchObject({
+        intent: 'clarification_required',
+        status: 'clarification_required',
+        code: 'ambiguous_intent',
+        missing_fields: ['payment_scope'],
+      });
+      if (pendingPayClarification.intent !== 'clarification_required') {
+        throw new Error('Expected clarification');
+      }
+      expect(pendingPayClarification.possible_interpretations.length).toBeGreaterThan(0);
+      expect(
+        pendingPayClarification.possible_interpretations.every(
+          (item) => item.intent === 'investigate_payments'
+        )
+      ).toBe(true);
+    }
+
+    const attentionClarification = interpreter.interpret('Orders that need attention');
+    expect(attentionClarification).toMatchObject({
+      intent: 'clarification_required',
+      status: 'clarification_required',
+      code: 'ambiguous_order_investigation',
+      missing_fields: ['attention_scope'],
+    });
+  });
+
+  it('preserves mutation safety guards for delivery/destructive verbs', () => {
+    expect(() => interpreter.interpret('Deliver fulfillment F1001')).toThrow(UnsupportedIntentError);
+    expect(() => interpreter.interpret('Deliver order R1072 now')).toThrow(UnsupportedIntentError);
+  });
+
+  it('allows ambiguous read-only clarifications through FollowUpResolver without false mutation rejection', async () => {
+    const { FollowUpResolver } = await import('../src/context/follow-up-resolver.js');
+    const resolver = new FollowUpResolver();
+    const standalone = interpreter.interpret('Orders left to deliver');
+    const res = resolver.resolve({
+      prompt: 'Orders left to deliver',
+      principal: { authMode: 'user_jwt', storeId: 'store_1', verifiedUserId: 'usr_1' },
+      context: null,
+      standaloneResult: { ok: true, action: standalone },
+    });
+    expect(res.outcome).toBe('clarification_required');
+  });
 });

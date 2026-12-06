@@ -1,9 +1,16 @@
-import { AppError, UnsupportedIntentError, ValidationError } from '../config/env.js';
+import {
+  AppError,
+  SpreeApiError,
+  UnsupportedIntentError,
+  ValidationError,
+} from '../config/env.js';
 import { toAppendTurnInput, toResponseContextMetadata } from '../context/context.mapper.js';
 import {
   ConversationContext,
   ConversationContextStore,
   ConversationHistoryStore,
+  ExplicitInvestigationTrack,
+  InvestigationTrack,
 } from '../context/context.types.js';
 import { FollowUpResolver } from '../context/follow-up-resolver.js';
 import { resolveStoreCurrency } from '../domain/money.js';
@@ -12,6 +19,7 @@ import { ControlledActionExecutor } from '../executors/controlled-action.executo
 import { OrderInvestigationExecutor } from '../executors/order-investigation.executor.js';
 import { PaymentInvestigationExecutor } from '../executors/payment-investigation.executor.js';
 import { WorkflowExecutor } from '../executors/workflow.executor.js';
+import { generateFailedQuerySuggestions } from '../intents/failed-query-suggestions.js';
 import { IntentInterpreter } from '../intents/intent-interpreter.js';
 import { LlmIntentAdapter } from '../intents/llm-intent-adapter.js';
 import { IntentAction, IntentActionSchema } from '../intents/schemas/intent-action.js';
@@ -47,32 +55,45 @@ export class IntentOsService {
   async handlePrompt(
     prompt: string,
     authContext: IntentOsAuthContext = { mode: 'service' },
-    contextId?: string
+    contextId?: string,
+    investigationTrack?: InvestigationTrack
   ): Promise<IntentOSResponse> {
     if (authContext.mode === 'service') {
       if (contextId !== undefined) {
         throw new ValidationError('context_id is not supported in service mode');
       }
-      let validatedAction: IntentAction;
+      const serviceTrack =
+        investigationTrack && investigationTrack !== 'auto' ? investigationTrack : undefined;
       try {
-        validatedAction = IntentActionSchema.parse(this.interpreter.interpret(prompt));
-      } catch (err) {
-        if (
-          err instanceof UnsupportedIntentError &&
-          this.llmAdapter?.isConfigured &&
-          !DISALLOWED_MUTATION_OR_DOMAIN_PATTERN.test(prompt)
-        ) {
-          const llmRes = await this.llmAdapter.interpret(prompt);
-          if (llmRes.ok) {
-            validatedAction = IntentActionSchema.parse(llmRes.action);
+        let validatedAction: IntentAction;
+        try {
+          validatedAction = IntentActionSchema.parse(
+            this.interpreter.interpret(prompt, serviceTrack ? { track: serviceTrack } : undefined)
+          );
+        } catch (err) {
+          if (
+            err instanceof UnsupportedIntentError &&
+            this.llmAdapter?.isConfigured &&
+            !DISALLOWED_MUTATION_OR_DOMAIN_PATTERN.test(prompt)
+          ) {
+            const llmRes = await this.llmAdapter.interpret(prompt);
+            if (llmRes.ok) {
+              validatedAction = IntentActionSchema.parse(llmRes.action);
+            } else {
+              throw err;
+            }
           } else {
             throw err;
           }
-        } else {
-          throw err;
         }
+        return await this.executeValidatedAction(validatedAction, authContext);
+      } catch (err) {
+        throw this.enrichErrorWithSuggestions(err, {
+          prompt,
+          track: serviceTrack ?? null,
+          authMode: 'service',
+        });
       }
-      return this.executeValidatedAction(validatedAction, authContext);
     }
 
     // Authenticate store access and resolve verified user identity with Spree before any context lookup or intent execution.
@@ -92,66 +113,87 @@ export class IntentOsService {
       }
     }
 
-    let standaloneResult: { ok: true; action: IntentAction } | { ok: false; error: unknown };
+    const effectiveTrack: ExplicitInvestigationTrack | null =
+      investigationTrack === 'auto'
+        ? null
+        : (investigationTrack ?? existingContext?.activeTrack ?? null);
+
+    let validatedAction: IntentAction;
+    let response: IntentOSResponse;
     try {
-      const parsedIntent = this.interpreter.interpret(prompt);
-      standaloneResult = { ok: true, action: IntentActionSchema.parse(parsedIntent) };
-    } catch (error) {
-      standaloneResult = { ok: false, error };
-    }
+      let standaloneResult: { ok: true; action: IntentAction } | { ok: false; error: unknown };
+      try {
+        const parsedIntent = this.interpreter.interpret(
+          prompt,
+          effectiveTrack ? { track: effectiveTrack } : undefined
+        );
+        standaloneResult = { ok: true, action: IntentActionSchema.parse(parsedIntent) };
+      } catch (error) {
+        standaloneResult = { ok: false, error };
+      }
 
-    const storeCurrency = resolveStoreCurrency(verifiedStore);
-    const resolution = this.followUpResolver.resolve({
-      prompt,
-      principal: verifiedPrincipal,
-      context: existingContext,
-      standaloneResult,
-      storeCurrency,
-    });
+      const storeCurrency = resolveStoreCurrency(verifiedStore);
+      const resolution = this.followUpResolver.resolve({
+        prompt,
+        principal: verifiedPrincipal,
+        context: existingContext,
+        standaloneResult,
+        storeCurrency,
+        activeTrack: effectiveTrack,
+      });
 
-    let resolvedAction: IntentAction;
-    if (resolution.outcome === 'unsupported_intent') {
-      if (
-        this.llmAdapter?.isConfigured &&
-        !DISALLOWED_MUTATION_OR_DOMAIN_PATTERN.test(prompt)
-      ) {
-        const llmRes = await this.llmAdapter.interpret(prompt, {
-          activeSubject: existingContext?.activeSubject ?? null,
-          storeCurrency,
-        });
-        if (llmRes.ok) {
-          resolvedAction = IntentActionSchema.parse(llmRes.action);
-        } else if (llmRes.kind === 'unsupported') {
-          throw new UnsupportedIntentError(llmRes.reason);
+      let resolvedAction: IntentAction;
+      if (resolution.outcome === 'unsupported_intent') {
+        if (
+          this.llmAdapter?.isConfigured &&
+          !DISALLOWED_MUTATION_OR_DOMAIN_PATTERN.test(prompt)
+        ) {
+          const llmRes = await this.llmAdapter.interpret(prompt, {
+            activeSubject: existingContext?.activeSubject ?? null,
+            activeTrack: effectiveTrack,
+            storeCurrency,
+          });
+          if (llmRes.ok) {
+            resolvedAction = IntentActionSchema.parse(llmRes.action);
+          } else if (llmRes.kind === 'unsupported') {
+            throw new UnsupportedIntentError(llmRes.reason);
+          } else if (!standaloneResult.ok && standaloneResult.error instanceof UnsupportedIntentError) {
+            throw standaloneResult.error;
+          } else {
+            throw new UnsupportedIntentError(resolution.reason);
+          }
         } else if (!standaloneResult.ok && standaloneResult.error instanceof UnsupportedIntentError) {
           throw standaloneResult.error;
         } else {
           throw new UnsupportedIntentError(resolution.reason);
         }
-      } else if (!standaloneResult.ok && standaloneResult.error instanceof UnsupportedIntentError) {
-        throw standaloneResult.error;
       } else {
-        throw new UnsupportedIntentError(resolution.reason);
+        resolvedAction = resolution.action;
       }
-    } else {
-      resolvedAction = resolution.action;
-    }
 
-    const validatedAction = IntentActionSchema.parse(resolvedAction);
-    const response = await this.executeValidatedAction(
-      validatedAction,
-      authContext,
-      verifiedStore,
-      verifiedPrincipal,
-      verifiedMe,
-      contextId
-    );
+      validatedAction = IntentActionSchema.parse(resolvedAction);
+      response = await this.executeValidatedAction(
+        validatedAction,
+        authContext,
+        verifiedStore,
+        verifiedPrincipal,
+        verifiedMe,
+        contextId
+      );
+    } catch (err) {
+      throw this.enrichErrorWithSuggestions(err, {
+        prompt,
+        track: effectiveTrack,
+        authMode: 'user_jwt',
+        permissionKeys: verifiedMe.permission_keys,
+      });
+    }
 
     if (!this.contextStore) {
       return response;
     }
 
-    const turnInput = toAppendTurnInput(validatedAction, response);
+    const turnInput = toAppendTurnInput(validatedAction, response, effectiveTrack);
     const savedContext =
       contextId !== undefined
         ? await this.contextStore.appendTurn(contextId, verifiedPrincipal, turnInput)
@@ -244,6 +286,52 @@ export class IntentOsService {
       return { actions: [], has_more: false };
     }
     return this.controlledActionExecutor.listHistory(authContext, options);
+  }
+
+  private enrichErrorWithSuggestions(
+    err: unknown,
+    context: {
+      prompt: string;
+      track: ExplicitInvestigationTrack | null;
+      authMode: 'user_jwt' | 'service';
+      permissionKeys?: string[];
+    }
+  ): unknown {
+    if (!(err instanceof AppError) || err.statusCode >= 500) {
+      return err;
+    }
+
+    const suggestions = generateFailedQuerySuggestions({
+      prompt: context.prompt,
+      errorCode: err.code,
+      statusCode: err.statusCode,
+      track: context.track,
+      authMode: context.authMode,
+      permissionKeys: context.permissionKeys,
+      operationRegistry: this.workflowExecutor?.operationRegistry,
+      interpreter: this.interpreter,
+    });
+
+    if (suggestions.length === 0) {
+      return err;
+    }
+
+    const existingDetails =
+      err.details && typeof err.details === 'object' && !Array.isArray(err.details)
+        ? (err.details as Record<string, unknown>)
+        : {};
+    const nextDetails = { ...existingDetails, suggestions };
+
+    if (err instanceof UnsupportedIntentError) {
+      return new UnsupportedIntentError(err.message, nextDetails);
+    }
+    if (err instanceof ValidationError) {
+      return new ValidationError(err.message, nextDetails);
+    }
+    if (err instanceof SpreeApiError) {
+      return new SpreeApiError(err.statusCode, err.message, nextDetails);
+    }
+    return new AppError(err.statusCode, err.code, err.message, nextDetails);
   }
 
   private async executeValidatedAction(

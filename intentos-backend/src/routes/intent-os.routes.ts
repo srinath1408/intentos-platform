@@ -7,6 +7,7 @@ import { IntentOsService } from '../services/intent-os.service.js';
 const QueryBodySchema = z.object({
   prompt: z.string().trim().min(1, 'prompt is required').max(500, 'prompt is too long'),
   context_id: z.string().uuid('context_id must be a valid UUID').optional(),
+  investigation_track: z.enum(['auto', 'products', 'orders', 'payments', 'fulfillment']).optional(),
 });
 
 const ListConversationsQuerySchema = z.object({
@@ -46,8 +47,8 @@ export function createIntentOsRouter(service: IntentOsService): Router {
         throw new UnauthorizedError('Authentication required');
       }
 
-      const { prompt, context_id } = QueryBodySchema.parse(req.body);
-      const result = await service.handlePrompt(prompt, authContext, context_id);
+      const { prompt, context_id, investigation_track } = QueryBodySchema.parse(req.body);
+      const result = await service.handlePrompt(prompt, authContext, context_id, investigation_track);
       res.status(200).json(result);
     } catch (error) {
       next(error);

@@ -12,7 +12,20 @@ import {
   type ProductIntelligenceResponse,
   validateIntentPrompt,
 } from '../hooks/use-intent-os-query'
-import { INTENT_PROMPT_PLACEHOLDER, IntentOsPage, IntentOsView } from './intent-os'
+import { AuthShell as IntentOsAuthShell } from '../components/intent-os/intentos-auth-shell'
+import enLocale from '../locales/en.json'
+import {
+  formatReportCutoffTimestamp,
+  formatReportingPeriodRange,
+  formatReportingPreset,
+} from '../components/intent-os/product-methodology'
+import {
+  getTrackPlaceholder,
+  INTENT_PROMPT_PLACEHOLDER,
+  IntentOsPage,
+  IntentOsView,
+  mergePersistedAndFailedMessages,
+} from './intent-os'
 
 const SAMPLE_RESPONSE: ProductIntelligenceResponse = {
   intent: 'compare_top_products',
@@ -95,8 +108,20 @@ describe('IntentOS Dashboard Integration', () => {
     )
 
     expect(emptyHtml).toContain('IntentOS')
-    expect(emptyHtml).toContain('product performance, payment outcomes and failures, or orders and fulfillment')
-    expect(emptyHtml).toContain('Ready for your question')
+    expect(emptyHtml).toContain('Welcome to IntentOS.')
+    expect(emptyHtml).toContain('What would you like to understand about your store today?')
+    expect(emptyHtml).toContain(
+      'Explore your business, uncover insights and take action—all through a simple conversation.'
+    )
+    expect(emptyHtml).toContain('Product Insights')
+    expect(emptyHtml).toContain('Discover your best-selling products.')
+    expect(emptyHtml).toContain('Order Operations')
+    expect(emptyHtml).toContain('Find orders waiting for fulfilment.')
+    expect(emptyHtml).toContain('Payment Insights')
+    expect(emptyHtml).toContain('Investigate failed and recovered payments.')
+    expect(emptyHtml).toContain('Fulfilment Planning')
+    expect(emptyHtml).toContain('Build a prioritized fulfilment plan.')
+    expect(emptyHtml).not.toContain('Ready for your question')
     expect(emptyHtml).toContain('<textarea')
     expect(emptyHtml).toContain(`placeholder="${INTENT_PROMPT_PLACEHOLDER}"`)
     expect(emptyHtml).toContain('disabled=""')
@@ -141,7 +166,8 @@ describe('IntentOS Dashboard Integration', () => {
 
     expect(html).toContain('Top Ranked Products')
     expect(html).not.toContain('Orders Evaluated')
-    expect(html).toContain('month_to_date')
+    expect(html).toContain('Month to date')
+    expect(html).toContain('December 1–3, 2026')
     expect(html).toContain('INR')
     expect(html).toContain('Automatic Espresso Machine')
     expect(html).toContain('₹74,799.00')
@@ -149,8 +175,19 @@ describe('IntentOS Dashboard Integration', () => {
     expect(html).toContain('24.59%')
     expect(html).toContain('Semi-Automatic Espresso Machine')
     expect(html).toContain('High Speed Blender 2.0L')
-    expect(html).toContain('Methodology &amp; Explanatory Metadata')
-    expect(html).toContain('Per-user RBAC: Enforced')
+    expect(html).toContain('Methodology &amp; scope details')
+    expect(html).toContain('How the performance score works')
+    expect(html).toContain('Sales are calculated from completed, non-cancelled orders and grouped by product.')
+    expect(html).toContain('The score measures sales performance, not profit margin or product quality.')
+    expect(html).toContain('24.59%')
+    expect(html).not.toContain('month_to_date')
+    expect(html).not.toContain('weighted_normalized_score')
+    expect(html).not.toContain('2026-12-01T')
+    expect(html).not.toContain('product_net_revenue')
+    expect(html).not.toContain('product_units_sold')
+    expect(html).not.toContain('line_items')
+    expect(html).not.toContain('parent_product')
+    expect(html).not.toContain('pre_tax_amount')
   })
 
   it('renders pending state and disables submission while loading', () => {
@@ -569,5 +606,196 @@ describe('IntentOS Dashboard Integration', () => {
     expect(bgErrorHtml).toContain('Recent conversations could not be loaded right now.')
     expect(bgErrorHtml).toContain('Retry')
     expect(bgErrorHtml).not.toContain('Unable to run query')
+  })
+
+  it('renders the compact investigation track selector with Auto and all four tracks, and sends investigation_track in query payload', async () => {
+    const html = renderToStaticMarkup(
+      <IntentOsView
+        prompt=""
+        isPending={false}
+        errorMessage={null}
+        data={null}
+        selectedTrack="payments"
+        onTrackChange={() => {}}
+      />
+    )
+
+    expect(html).toContain('aria-label="Investigation track"')
+    expect(html).toContain('>Auto</button>')
+    expect(html).toContain('>Products</button>')
+    expect(html).toContain('>Orders</button>')
+    expect(html).toContain('>Payments</button>')
+    expect(html).toContain('>Fulfillment</button>')
+    expect(html).toContain('aria-pressed="true"')
+
+    const requestSpy = vi
+      .spyOn(adminClient, 'request')
+      .mockResolvedValueOnce(SAMPLE_RESPONSE)
+
+    await executeIntentOsQuery('Compare top 3 products this month', 'ctx-123', 'products')
+
+    expect(requestSpy).toHaveBeenCalledWith('POST', '/intent-os/query', {
+      body: {
+        prompt: 'Compare top 3 products this month',
+        context_id: 'ctx-123',
+        investigation_track: 'products',
+      },
+    })
+  })
+
+  it('uses track-appropriate illustrative placeholders, renders structured Query blocks, and sets status role while loading', () => {
+    expect(getTrackPlaceholder('auto')).toBe(INTENT_PROMPT_PLACEHOLDER)
+    expect(getTrackPlaceholder('products')).toContain('Compare top 3 products')
+    expect(getTrackPlaceholder('orders')).toContain('order activity')
+    expect(getTrackPlaceholder('payments')).toContain('failed or retried payments')
+    expect(getTrackPlaceholder('fulfillment')).toContain('awaiting shipment')
+
+    const loadingHtml = renderToStaticMarkup(
+      <IntentOsView
+        prompt=""
+        isPending={true}
+        errorMessage={null}
+        data={null}
+        selectedTrack="payments"
+        messages={[
+          {
+            message_id: 'u1',
+            sequence: 1,
+            role: 'user',
+            prompt: 'Show failed payments this month',
+            created_at: '2026-12-06T22:00:00Z',
+          },
+        ]}
+      />
+    )
+    expect(loadingHtml).toContain('role="status"')
+    expect(loadingHtml).toContain('Your request')
+    expect(loadingHtml).toContain('justify-end')
+    expect(loadingHtml).toContain('Show failed payments this month')
+    expect(loadingHtml).toContain('Analyzing...')
+    expect(loadingHtml).toContain(getTrackPlaceholder('payments'))
+    expect(loadingHtml).not.toContain('History</button><span')
+
+    // Preserves failed queries across conversation switching without duplicates
+    const persisted = [
+      {
+        message_id: 'm1',
+        sequence: 1,
+        role: 'user' as const,
+        prompt: 'Show unfulfilled orders',
+        created_at: '2026-12-06T22:00:00Z',
+      },
+    ]
+    const failed = [
+      {
+        message_id: 'local-failed-user-1',
+        sequence: 2,
+        role: 'user' as const,
+        prompt: 'Compare top products last week',
+        created_at: '2026-12-06T22:01:00Z',
+      },
+      {
+        message_id: 'local-failed-assistant-1',
+        sequence: 3,
+        role: 'assistant' as const,
+        response: {
+          intent: 'failed_query' as const,
+          category: 'business_rule' as const,
+          title: 'Request could not be completed',
+          message: "I can't filter by that date range yet.",
+          original_prompt: 'Compare top products last week',
+          change_status: 'no_changes_confirmed' as const,
+          allow_edit_and_retry: true,
+          suggestions: [{ label: 'Compare top 3 products', prompt: 'Compare top 3 products this month' }],
+        },
+        created_at: '2026-12-06T22:01:01Z',
+      },
+    ]
+    const merged = mergePersistedAndFailedMessages(persisted, failed)
+    expect(merged).toHaveLength(3)
+    expect(mergePersistedAndFailedMessages(merged, failed)).toHaveLength(3)
+  })
+
+  it('never exposes internal clarification codes in ClarificationResults and renders actionable track-switch option', () => {
+    const html = renderToStaticMarkup(
+      <IntentOsView
+        prompt=""
+        isPending={false}
+        errorMessage={null}
+        data={{
+          intent: 'clarification_required',
+          status: 'clarification_required',
+          code: 'ambiguous_intent',
+          question:
+            'Your query appears to be about Orders, while the active investigation track is Products.',
+          missing_fields: ['investigation_track'],
+          possible_interpretations: [
+            {
+              intent: 'investigate_orders',
+              label: 'Switch to Orders',
+              description: 'Switch to the Orders track and run this request.',
+              example_prompt: 'Orders left to deliver.',
+            },
+            {
+              intent: 'compare_top_products',
+              label: 'Stay in Products Track',
+              description: 'Continue investigating products within the selected track.',
+              example_prompt: 'Compare top 3 products this month by revenue and units sold.',
+            },
+          ],
+          suggested_prompts: ['Compare top 3 products this month by revenue and units sold.'],
+          authorization_context: {
+            spree_auth_mode: 'user_jwt',
+            per_user_rbac_propagated: true,
+          },
+        }}
+        selectedTrack="products"
+      />
+    )
+
+    expect(html).toContain('Clarification Needed')
+    expect(html).toContain('Switch to Orders')
+    expect(html).toContain('Stay in Products Track')
+    expect(html).not.toContain('ambiguous_intent')
+  })
+
+  it('formats reporting periods and cutoffs in the configured store timezone without exposing raw ISO timestamps', () => {
+    expect(formatReportingPreset('month_to_date')).toBe('Month to date')
+    expect(
+      formatReportingPeriodRange(
+        '2026-12-01T00:00:00.000Z',
+        '2026-12-03T23:59:59Z',
+        'UTC'
+      )
+    ).toBe('December 1–3, 2026')
+
+    // In Asia/Kolkata (+05:30), 2026-12-06T20:25:00Z is December 7, 2026 at 1:55 AM
+    const istPeriod = formatReportingPeriodRange(
+      '2026-12-01T00:00:00.000Z',
+      '2026-12-06T20:25:00.000Z',
+      'Asia/Kolkata'
+    )
+    expect(istPeriod).toBe('December 1–7, 2026')
+
+    const istCutoff = formatReportCutoffTimestamp('2026-12-06T20:25:00.000Z', 'Asia/Kolkata')
+    expect(istCutoff).toContain('December 7, 2026')
+    expect(istCutoff).toContain('1:55 AM')
+  })
+
+  it('renders IntentOS-branded login shell and locale copy without Spree branding', () => {
+    const authHtml = renderToStaticMarkup(
+      <IntentOsAuthShell>
+        <div>Sign in form</div>
+      </IntentOsAuthShell>
+    )
+
+    expect(authHtml).toContain('IntentOS')
+    expect(authHtml).toContain('IntentOS Operations Intelligence')
+    expect(authHtml).toContain('Connected commerce intelligence, built for operators.')
+    expect(authHtml).toContain('Sign in form')
+    expect(authHtml.toLowerCase()).not.toContain('spree')
+
+    expect(enLocale.admin.auth.login.title).toBe('Sign in to IntentOS')
+    expect(enLocale.admin.auth.login.subtitle).not.toMatch(/spree/i)
   })
 })

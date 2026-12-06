@@ -5,18 +5,21 @@ import { ExecuteWorkflowAction } from '../intents/schemas/execute-workflow.schem
 import { IntentOsAuthContext } from '../middleware/auth.js';
 import { WorkflowExecutionResponse } from '../types/intent.js';
 import { SpreeStore } from '../types/spree.js';
+import { OperationRegistry } from '../workflows/operation-registry.js';
 import { createDefaultOperationRegistry } from '../workflows/operations/fulfillment-plan.operations.js';
 import { WorkflowEngine } from '../workflows/workflow-engine.js';
 import { WorkflowHistoryStore } from '../workflows/workflow-history.js';
 
 export class WorkflowExecutor {
+  readonly operationRegistry: OperationRegistry;
   private readonly engine: WorkflowEngine;
 
   constructor(
     private readonly spreeClient: SpreeClient,
     readonly history: WorkflowHistoryStore = new WorkflowHistoryStore()
   ) {
-    this.engine = new WorkflowEngine(createDefaultOperationRegistry(), history);
+    this.operationRegistry = createDefaultOperationRegistry();
+    this.engine = new WorkflowEngine(this.operationRegistry, history);
   }
 
   async execute(
@@ -42,10 +45,16 @@ export class WorkflowExecutor {
       authMode
     );
 
-    const planResult = run.lastOutput as {
-      total_orders_in_plan?: number;
-      warnings?: string[];
-    } | null;
+    const rawPlan = run.stepOutputs['build_fulfillment_plan'] ?? run.lastOutput;
+    const planResult =
+      rawPlan &&
+      typeof rawPlan === 'object' &&
+      Array.isArray((rawPlan as { plan_items?: unknown }).plan_items)
+        ? (rawPlan as {
+            total_orders_in_plan?: number;
+            warnings?: string[];
+          })
+        : null;
 
     const warnings = planResult?.warnings ?? [];
     const orderCount = planResult?.total_orders_in_plan ?? 0;
@@ -61,7 +70,7 @@ export class WorkflowExecutor {
       },
       currency,
       steps: run.steps,
-      result: run.lastOutput,
+      result: planResult,
       explanation: [
         `Executed workflow "${action.workflowType}" (${run.status}) across ${run.steps.length} step(s), producing ${orderCount} prioritized order(s) with total >= ${currency} ${action.minOrderTotal}.`,
       ],

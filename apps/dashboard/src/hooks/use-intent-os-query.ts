@@ -5,11 +5,16 @@ import { useMutation } from '@tanstack/react-query'
 export const DEFAULT_INTENT_PROMPT =
   'Compare the three best-selling products this month by revenue, units sold and price.'
 
+export type ExplicitInvestigationTrack = 'products' | 'orders' | 'payments' | 'fulfillment'
+
+export type InvestigationTrack = 'auto' | ExplicitInvestigationTrack
+
 export interface ResponseContextMetadata {
   context_id: string
   expires_at: string
   turn_count: number
   active_subject: string | null
+  active_track?: ExplicitInvestigationTrack | null
 }
 
 export interface ClarificationInterpretation {
@@ -38,7 +43,8 @@ export interface ConversationSummary {
   context_id: string
   title: string
   active_subject: string | null
-  turn_count: number
+  active_track?: ExplicitInvestigationTrack | null
+  turn_count: number;
   created_at: string
   last_accessed_at: string
   expires_at: string
@@ -104,7 +110,9 @@ export interface ProductIntelligenceResponse {
   }
   currency: string
   ranking: {
-    method: 'weighted_normalized_score'
+    method: 'weighted_normalized_score' | 'net_revenue' | 'units_sold' | 'retail_price'
+    sort_by?: 'weighted_score' | 'revenue' | 'units_sold' | 'price'
+    sort_direction?: 'asc' | 'desc'
     revenue_weight: number
     units_weight: number
     tie_breakers: string[]
@@ -432,6 +440,11 @@ export type FailedQueryCategory =
   | 'network'
   | 'timeout_uncertain'
 
+export interface FailedQuerySuggestion {
+  label: string
+  prompt: string
+}
+
 export interface FailedQueryResponse {
   intent: 'failed_query'
   category: FailedQueryCategory
@@ -441,6 +454,7 @@ export interface FailedQueryResponse {
   change_status: 'no_changes_confirmed' | 'unverified'
   allow_edit_and_retry: boolean
   http_status?: number
+  suggestions?: FailedQuerySuggestion[]
 }
 
 export type IntentOSResponse =
@@ -477,7 +491,7 @@ export function formatIntentOsError(
         return 'You do not have permission to investigate orders or payments for this store.'
       }
       if (context === 'general') {
-        return 'You do not have permission to access this IntentOS data for this store.'
+        return "You don't have permission to view this information."
       }
       return 'You do not have permission to view product intelligence for this store.'
     }
@@ -485,13 +499,13 @@ export function formatIntentOsError(
       return 'This conversation has expired or was not found. Start a new conversation to continue.'
     }
     if (error.status === 422) {
-      return error.message || 'This question is not supported yet.'
+      return error.message || "I can't help with that request yet. Try asking about products, orders, payments, or fulfillment."
     }
     if (error.status === 400) {
-      return error.message || 'Please check your prompt and try again.'
+      return error.message || 'Please check your request and try again.'
     }
     if (error.status === 502 || error.status === 504) {
-      return 'IntentOS or Spree reporting service is temporarily unavailable.'
+      return "I couldn't retrieve the information just now. Please try again."
     }
     return error.message || 'Unable to complete the IntentOS request.'
   }
@@ -514,7 +528,7 @@ export type ClassifiedQueryError =
       response: FailedQueryResponse
     }
 
-function toBusinessFriendlyFailureMessage(rawMessage: string): string {
+function toBusinessFriendlyFailureMessage(rawMessage: string, errorCode?: string): string {
   if (rawMessage.includes('No capturable payment was found on this order')) {
     return 'This order has already been paid or has no authorized payment available to capture.'
   }
@@ -527,7 +541,44 @@ function toBusinessFriendlyFailureMessage(rawMessage: string): string {
   if (rawMessage.includes('does not have a completed payment')) {
     return 'Payment has not been received for this order yet, so it cannot be shipped.'
   }
+  if (rawMessage.includes('Unsupported or ambiguous time range')) {
+    return "I can't filter by that date range yet. Try today, yesterday, last 7 days, this week, this month, last month, last 30 days, this quarter, or this year."
+  }
+  if (
+    errorCode === 'unsupported_intent' ||
+    rawMessage.includes('Unsupported request') ||
+    rawMessage.includes('currently supports read-only')
+  ) {
+    return "I can't help with that request yet. Try asking about products, orders, payments, or fulfillment."
+  }
+  if (errorCode === 'action_precondition_failed') {
+    return "This action isn't available for this order."
+  }
   return rawMessage
+}
+
+function extractFailedQuerySuggestions(error: SpreeError): FailedQuerySuggestion[] | undefined {
+  const details = error.details as { suggestions?: unknown } | undefined
+  const raw = details?.suggestions
+  if (!Array.isArray(raw)) return undefined
+
+  const valid = raw
+    .filter(
+      (item): item is FailedQuerySuggestion =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        typeof (item as FailedQuerySuggestion).label === 'string' &&
+        (item as FailedQuerySuggestion).label.trim().length > 0 &&
+        typeof (item as FailedQuerySuggestion).prompt === 'string' &&
+        (item as FailedQuerySuggestion).prompt.trim().length > 0
+    )
+    .slice(0, 3)
+    .map((item) => ({
+      label: item.label.trim(),
+      prompt: item.prompt.trim(),
+    }))
+
+  return valid.length > 0 ? valid : undefined
 }
 
 export function classifyIntentOsQueryError(
@@ -539,9 +590,11 @@ export function classifyIntentOsQueryError(
       return {
         kind: 'preserve_draft',
         category: 'network',
-        message: 'Unable to reach IntentOS. Your draft has been preserved so you can retry.',
+        message: "I couldn't retrieve the information just now. Your draft has been preserved so you can try again.",
       }
     }
+
+    const suggestions = extractFailedQuerySuggestions(error)
 
     if (error.status === 401 || error.status === 403) {
       return {
@@ -555,6 +608,7 @@ export function classifyIntentOsQueryError(
           change_status: 'no_changes_confirmed',
           allow_edit_and_retry: true,
           http_status: error.status,
+          ...(error.status === 403 && suggestions ? { suggestions } : {}),
         },
       }
     }
@@ -567,7 +621,7 @@ export function classifyIntentOsQueryError(
           category: 'timeout_uncertain',
           title: 'Result could not be verified',
           message:
-            'The request timed out or did not complete cleanly. We could not verify whether any change was applied — please review the order before trying again.',
+            "I couldn't verify whether this action completed. Please check the order before trying again.",
           original_prompt: originalPrompt,
           change_status: 'unverified',
           allow_edit_and_retry: false,
@@ -582,11 +636,12 @@ export function classifyIntentOsQueryError(
         intent: 'failed_query',
         category: 'business_rule',
         title: 'Request could not be completed',
-        message: toBusinessFriendlyFailureMessage(formatIntentOsError(error, 'general')),
+        message: toBusinessFriendlyFailureMessage(formatIntentOsError(error, 'general'), error.code),
         original_prompt: originalPrompt,
         change_status: 'no_changes_confirmed',
         allow_edit_and_retry: true,
         http_status: error.status,
+        ...(suggestions ? { suggestions } : {}),
       },
     }
   }
@@ -594,13 +649,14 @@ export function classifyIntentOsQueryError(
   return {
     kind: 'preserve_draft',
     category: 'network',
-    message: 'Network error before the request completed. Your draft has been preserved so you can retry.',
+    message: "I couldn't retrieve the information just now. Your draft has been preserved so you can try again.",
   }
 }
 
 export async function executeIntentOsQuery(
   prompt: string,
-  contextId?: string | null
+  contextId?: string | null,
+  investigationTrack?: InvestigationTrack
 ): Promise<IntentOSResponse> {
   const validationError = validateIntentPrompt(prompt)
   if (validationError) {
@@ -611,16 +667,21 @@ export async function executeIntentOsQuery(
     body: {
       prompt: prompt.trim(),
       ...(contextId ? { context_id: contextId } : {}),
+      ...(investigationTrack ? { investigation_track: investigationTrack } : {}),
     },
   })
 }
 
 export function useIntentOsQuery() {
   return useMutation({
-    mutationFn: (input: string | { prompt: string; contextId?: string | null }) =>
+    mutationFn: (
+      input:
+        | string
+        | { prompt: string; contextId?: string | null; investigationTrack?: InvestigationTrack }
+    ) =>
       typeof input === 'string'
         ? executeIntentOsQuery(input)
-        : executeIntentOsQuery(input.prompt, input.contextId),
+        : executeIntentOsQuery(input.prompt, input.contextId, input.investigationTrack),
   })
 }
 

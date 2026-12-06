@@ -63,7 +63,7 @@ describe('Failed Query Conversation Experience', () => {
       <FailedQueryCard data={classified.response} onEditAndRetry={vi.fn()} />
     )
     expect(html).toContain('Access restricted')
-    expect(html).toContain('do not have permission')
+    expect(html).toContain("You don&#x27;t have permission to view this information.")
     expect(html).toContain('No business data was changed.')
     expect(html).toContain('Edit and Retry')
   })
@@ -183,5 +183,113 @@ describe('Failed Query Conversation Experience', () => {
     // Retrying replaces the failed (user, failed_query) pair instead of duplicating it
     const afterRetryRemoval = replaceRetriedFailedPair(messages, 'm2')
     expect(afterRetryRemoval).toHaveLength(0)
+  })
+
+  it('extracts and renders up to 3 failed-query suggestions, omits empty section, and respects disabled state', () => {
+    const classifiedWithSuggestions = classifyIntentOsQueryError(
+      new SpreeError(
+        {
+          error: {
+            code: 'unsupported_intent',
+            message: 'Unsupported or ambiguous time range.',
+            details: {
+              suggestions: [
+                {
+                  label: 'Compare top 3 products this month',
+                  prompt: 'Compare the three best-selling products this month by revenue, units sold and price',
+                },
+                {
+                  label: 'Top products by units sold',
+                  prompt: 'Which products sold the most units this month?',
+                },
+                {
+                  label: 'Slow-moving products this month',
+                  prompt: 'Which products are underperforming this month?',
+                },
+                {
+                  label: 'Fourth suggestion should be truncated',
+                  prompt: 'Should not appear',
+                },
+              ],
+            } as never,
+          },
+        },
+        422
+      ),
+      'Compare top products last week'
+    )
+
+    expect(classifiedWithSuggestions.kind).toBe('append_failed_turn')
+    if (classifiedWithSuggestions.kind !== 'append_failed_turn') {
+      throw new Error('Expected append_failed_turn')
+    }
+    expect(classifiedWithSuggestions.response.suggestions).toHaveLength(3)
+
+    const withSuggestionsHtml = renderToStaticMarkup(
+      <FailedQueryCard
+        data={classifiedWithSuggestions.response}
+        onEditAndRetry={vi.fn()}
+        onSelectSuggestion={vi.fn()}
+        isDisabled={true}
+      />
+    )
+    expect(withSuggestionsHtml).toContain('Try instead:')
+    expect(withSuggestionsHtml).toContain('Compare top 3 products this month')
+    expect(withSuggestionsHtml).toContain('Top products by units sold')
+    expect(withSuggestionsHtml).toContain('Slow-moving products this month')
+    expect(withSuggestionsHtml).not.toContain('Fourth suggestion should be truncated')
+    expect(withSuggestionsHtml).toContain('disabled=""')
+
+    const withoutSuggestionsHtml = renderToStaticMarkup(
+      <FailedQueryCard
+        data={{
+          ...classifiedWithSuggestions.response,
+          suggestions: [],
+        }}
+        onEditAndRetry={vi.fn()}
+        onSelectSuggestion={vi.fn()}
+      />
+    )
+    expect(withoutSuggestionsHtml).not.toContain('Try instead:')
+  })
+
+  it('maps all error categories to short, client-friendly business language', () => {
+    const unsupported = classifyIntentOsQueryError(
+      new SpreeError(
+        { error: { code: 'unsupported_intent', message: 'Unsupported request.' } },
+        422
+      ),
+      'Show customer emails'
+    )
+    expect(unsupported.kind).toBe('append_failed_turn')
+    if (unsupported.kind === 'append_failed_turn') {
+      expect(unsupported.response.message).toBe(
+        "I can't help with that request yet. Try asking about products, orders, payments, or fulfillment."
+      )
+    }
+
+    const invalidAction = classifyIntentOsQueryError(
+      new SpreeError(
+        { error: { code: 'action_precondition_failed', message: 'Technical precondition detail' } },
+        422
+      ),
+      'Capture payment for order R1072'
+    )
+    expect(invalidAction.kind).toBe('append_failed_turn')
+    if (invalidAction.kind === 'append_failed_turn') {
+      expect(invalidAction.response.message).toBe("This action isn't available for this order.")
+    }
+
+    const uncertain = classifyIntentOsQueryError(
+      new SpreeError({ error: { code: 'spree_api_error', message: 'Timeout' } }, 504),
+      'Fulfill order R1072'
+    )
+    expect(uncertain.kind).toBe('append_failed_turn')
+    if (uncertain.kind === 'append_failed_turn') {
+      expect(uncertain.response.message).toBe(
+        "I couldn't verify whether this action completed. Please check the order before trying again."
+      )
+      expect(uncertain.response.change_status).toBe('unverified')
+    }
   })
 })

@@ -1,3 +1,13 @@
 {
-  "admin": {}
+  "admin": {
+    "auth": {
+      "login": {
+        "title": "Sign in to IntentOS",
+        "subtitle": "Access your store operations and business intelligence workspace"
+      }
+    },
+    "setup": {
+      "title": "Set up IntentOS"
+    }
+  }
 }

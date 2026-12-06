@@ -1,5 +1,6 @@
 import { UnsupportedIntentError } from '../config/env.js';
-import { IntentInterpreter } from './intent-interpreter.js';
+import { ExplicitInvestigationTrack } from '../context/context.types.js';
+import { IntentInterpreter, InterpretOptions } from './intent-interpreter.js';
 import {
   ClarificationAction,
   ClarificationActionSchema,
@@ -49,19 +50,28 @@ const NUMBER_WORDS: Record<string, number> = {
 const DISALLOWED_MUTATION_PATTERN =
   /\b(delete|remove|cancel|refund|capture|void|create|update|edit|modify|drop|select\s+\*|insert|retry\s+(?:the\s+)?payment|charge|repay|ship|fulfill|deliver)\b/i;
 
+const READ_ONLY_DELIVERY_PHRASE_PATTERN =
+  /\borders?\s+(?:that\s+are\s+)?(?:left\s+to\s+(?:be\s+)?deliver(?:ed)?|remaining\s+to\s+(?:be\s+)?deliver(?:ed)?|yet\s+to\s+be\s+delivered)\b/i;
+
+const AMBIGUOUS_PENDING_PAYMENTS_PATTERN =
+  /\b(?:payments?\s+(?:that\s+are\s+)?(?:still\s+)?pending|pending\s+payments?)\b/i;
+
+const AMBIGUOUS_ATTENTION_ORDERS_PATTERN =
+  /\borders?\s+(?:that\s+)?(?:need|needs|needing|requiring)\s+attention\b/i;
+
 const DISALLOWED_DOMAIN_PATTERN =
   /\b(customers?|emails?|invoices?|returns?|margin|profit|cost|inventory|stock|categories?|brands?)\b/i;
 
 const PRODUCT_ENTITY_PATTERN = /\b(products?|items?|best[- ]sellers?)\b/i;
 
 const PRODUCT_SIGNAL_PATTERN =
-  /\b(compare|rank|ranking|top|bottom|first|best|worst|most|fewest|least|highest|lowest|cheapest|priciest|expensive|sold|selling|performing|performance|revenue|sales|units|price)\b/i;
+  /\b(compare|rank|ranking|top|bottom|first|best|worst|most|fewest|least|highest|lowest|cheapest|priciest|expensive|sold|selling|not\s+selling|aren't\s+selling|are\s+not\s+selling|performing|underperforming|performance|slow[- ]?moving|popular|revenue|sales|units|price)\b/i;
 
 const PAYMENT_SIGNAL_PATTERN =
-  /\b(payments?|payment\s+attempts?|payment\s+failures?|failed\s+payments?|retried|retries|voided|gateway|response\s+codes?|avs|cvv|unpaid)\b/i;
+  /\b(payments?|payment\s+attempts?|payment\s+failures?|failed\s+payments?|declined\s+payments?|rejected\s+payments?|bounced\s+payments?|recovered\s+payments?|payment\s+(?:errors?|health|metrics|volume)|retried|retries|voided|gateway|response\s+codes?|avs|cvv|unpaid)\b/i;
 
 const ORDER_SIGNAL_PATTERN =
-  /\b(orders?|fulfillments?|fulfilled|unfulfilled|shipments?|shipped|tracking|line[- ]items?|awaiting\s+shipment|waiting\s+to\s+be\s+shipped|waiting\s+for\s+shipment|have(?:n't|\s+not)\s+been\s+fulfilled|not\s+(?:yet\s+)?fulfilled|pending\s+processing|need(?:s)?\s+to\s+(?:be\s+)?process(?:ed)?|still\s+need\s+to\s+process(?:ed)?|not\s+(?:yet\s+)?processed|canceled|cancelled)\b/i;
+  /\b(orders?|fulfillments?|fulfilled|unfulfilled|shipments?|shipped|dispatched|tracking|line[- ]items?|awaiting\s+(?:shipment|dispatch)|waiting\s+to\s+(?:be\s+shipped|go\s+out)|waiting\s+for\s+shipment|ready\s+to\s+(?:ship|go\s+out)|ready\s+for\s+dispatch|not\s+(?:yet\s+)?dispatched|yet\s+to\s+be\s+dispatched|have(?:n't|\s+not)\s+been\s+fulfilled|not\s+(?:yet\s+)?fulfilled|yet\s+to\s+be\s+fulfilled|pending\s+(?:processing|fulfillment)|need(?:s)?\s+to\s+(?:be\s+)?process(?:ed)?|still\s+need\s+to\s+process(?:ed)?|not\s+(?:yet\s+)?processed|canceled|cancelled)\b/i;
 
 const ORDER_ID_IN_PROMPT_PATTERN = /\b(R\d+|or_[A-Za-z0-9]+)\b/i;
 
@@ -72,7 +82,7 @@ const AMBIGUOUS_INVESTIGATION_VERB_PATTERN =
   /\b(investigate|check|inspect|analyze|analyse|review|examine|look\s+into)\b/i;
 
 const PRODUCT_CRITERION_PATTERN =
-  /\b(revenue|sales|units(?:\s+sold)?|quantity|quantities|price|priced|cheapest|priciest|expensive|best[- ]?selling|top[- ]?selling|selling|performing|performance|popular|top|first|best|worst|most|fewest|least|highest|lowest|bottom)\b/i;
+  /\b(revenue|sales|units(?:\s+sold)?|quantity|quantities|price|priced|cheapest|priciest|expensive|best[- ]?selling|top[- ]?selling|selling|not\s+selling|aren't\s+selling|are\s+not\s+selling|performing|underperforming|performance|slow[- ]?moving|popular|top|first|best|worst|most|fewest|least|highest|lowest|bottom)\b/i;
 
 const UNSUPPORTED_ORDER_REF_PATTERN = /\border\b\s*(?:#|:|\s)\s*([A-Za-z0-9_-]+)/i;
 
@@ -99,20 +109,105 @@ const TRACKING_CARRIER_PATTERN =
 const ACTION_AMOUNT_PATTERN = /(?:₹|INR|USD|EUR|GBP|\$)\s*(\d+(?:\.\d{1,2})?)/i;
 
 export class DeterministicIntentInterpreter implements IntentInterpreter {
-  interpret(prompt: string): IntentAction {
+  interpret(prompt: string, options?: InterpretOptions): IntentAction {
     const normalized = prompt.trim().replace(/\s+/g, ' ');
 
     if (!normalized || DISALLOWED_DOMAIN_PATTERN.test(normalized)) {
       throw this.unsupportedError();
     }
 
-    const controlledAction = this.tryInterpretControlledAction(normalized);
-    if (controlledAction) {
-      return controlledAction;
+    if (
+      READ_ONLY_DELIVERY_PHRASE_PATTERN.test(normalized) &&
+      !this.extractOrderFilter(normalized) &&
+      !/\b(delete|remove|cancel|refund|capture|void|create|update|edit|modify|drop|ship|fulfill)\b/i.test(normalized)
+    ) {
+      const deliveryClarification = this.buildDeliveryAmbiguityClarification();
+      if (options?.track === 'products' || options?.track === 'payments') {
+        return this.buildTrackConflictClarification(
+          options.track,
+          InvestigateOrdersActionSchema.parse({
+            intent: 'investigate_orders',
+            mode: 'filter_orders',
+            filter: 'awaiting_shipment',
+            timePreset: 'month_to_date',
+            limit: 20,
+          }),
+          normalized
+        );
+      }
+      return deliveryClarification;
     }
 
-    if (DISALLOWED_MUTATION_PATTERN.test(normalized)) {
-      throw this.unsupportedError();
+    const isReadOnlyFulfillmentPlanPhrase =
+      /\b(?:prioritized\s+fulfillment\s+plan|fulfillment\s+plan|prioritize\s+(?:unfulfilled\s+)?orders)\b/i.test(
+        normalized
+      ) &&
+      !/\b(delete|remove|drop|select\s+\*|insert|update|edit|modify|void|charge|repay|retry\s+(?:the\s+)?payment|cancel|refund|capture|ship|fulfill|deliver)\b/i.test(
+        normalized
+      );
+
+    if (!isReadOnlyFulfillmentPlanPhrase) {
+      const controlledAction = this.tryInterpretControlledAction(normalized);
+      if (controlledAction) {
+        return controlledAction;
+      }
+
+      if (DISALLOWED_MUTATION_PATTERN.test(normalized)) {
+        throw this.unsupportedError();
+      }
+    }
+
+    if (!options?.track) {
+      return this.interpretStandalone(normalized);
+    }
+
+    let standaloneAction: IntentAction | null = null;
+    let standaloneError: unknown = null;
+    try {
+      standaloneAction = this.interpretStandalone(normalized);
+    } catch (err) {
+      standaloneError = err;
+    }
+
+    if (standaloneAction) {
+      if (standaloneAction.intent === 'clarification_required') {
+        if (standaloneAction.missing_fields.includes('domain')) {
+          const trackScoped = this.tryInterpretTrackScopedPrompt(normalized, options.track);
+          if (trackScoped) {
+            return trackScoped;
+          }
+        }
+        return standaloneAction;
+      }
+
+      if (this.isActionCompatibleWithTrack(standaloneAction, options.track)) {
+        return standaloneAction;
+      }
+
+      return this.buildTrackConflictClarification(options.track, standaloneAction, normalized);
+    }
+
+    if (
+      !UNSUPPORTED_TIME_PATTERNS.some((p) => p.test(normalized)) &&
+      !UNSUPPORTED_ORDER_REF_PATTERN.test(normalized)
+    ) {
+      const trackScoped = this.tryInterpretTrackScopedPrompt(normalized, options.track);
+      if (trackScoped) {
+        return trackScoped;
+      }
+    }
+
+    throw standaloneError ?? this.unsupportedError();
+  }
+
+  private interpretStandalone(normalized: string): IntentAction {
+
+    if (AMBIGUOUS_PENDING_PAYMENTS_PATTERN.test(normalized) && !ORDER_ID_IN_PROMPT_PATTERN.test(normalized)) {
+      return this.buildPendingPaymentsClarification();
+    }
+
+    if (AMBIGUOUS_ATTENTION_ORDERS_PATTERN.test(normalized) && !this.extractOrderFilter(normalized) && !ORDER_ID_IN_PROMPT_PATTERN.test(normalized)) {
+      return this.buildAttentionOrdersClarification();
     }
 
     if (
@@ -221,7 +316,7 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
 
     const timePreset = this.extractTimePreset(text);
     const isSummary =
-      /\b(summary|summarize|overview|aggregate|totals?|how\s+many|count|rate|breakdown|statistics|stats)\b/i.test(
+      /\b(summary|summarize|overview|aggregate|totals?|how\s+many|count|rate|breakdown|statistics|stats|volume|metrics|health|how\s+are\s+payments\s+doing)\b/i.test(
         text
       ) && !/\b(which\s+orders|list\s+orders|show\s+orders|orders\s+with)\b/i.test(text);
 
@@ -328,7 +423,7 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
     }
 
     const isSummary =
-      /\b(summary|summarize|overview|activity|aggregate|totals?|how\s+many|count|breakdown|statistics|stats)\b/i.test(
+      /\b(summary|summarize|overview|activity|aggregate|totals?|how\s+many|count|breakdown|statistics|stats|volume|metrics|numbers|how\s+are\s+orders\s+doing)\b/i.test(
         text
       );
 
@@ -358,14 +453,14 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
       return 'canceled';
     }
     if (
-      /\b(awaiting\s+shipment|ready\s+to\s+ship|pending\s+shipment|awaiting\s+fulfillment|waiting\s+to\s+be\s+shipped|waiting\s+for\s+shipment)\b/i.test(
+      /\b(awaiting\s+(?:shipment|dispatch)|ready\s+to\s+(?:ship|go\s+out)|ready\s+for\s+dispatch|pending\s+shipment|awaiting\s+fulfillment|waiting\s+to\s+(?:be\s+shipped|go\s+out)|waiting\s+for\s+shipment|not\s+(?:yet\s+)?dispatched|yet\s+to\s+be\s+dispatched|to\s+be\s+shipped)\b/i.test(
         text
       )
     ) {
       return 'awaiting_shipment';
     }
     if (
-      /\b(unfulfilled|not\s+(?:yet\s+)?fulfilled|have(?:n't|\s+not)\s+been\s+fulfilled(?:\s+yet)?|incomplete\s+fulfillment|pending\s+processing|need(?:s)?\s+to\s+(?:be\s+)?process(?:ed)?|still\s+need\s+to\s+process(?:ed)?|not\s+(?:yet\s+)?processed)\b/i.test(
+      /\b(unfulfilled|still\s+unfulfilled|not\s+(?:yet\s+)?fulfilled|yet\s+to\s+be\s+fulfilled|have(?:n't|\s+not)\s+been\s+fulfilled(?:\s+yet)?|incomplete\s+fulfillment|pending\s+(?:processing|fulfillment)|open\s+fulfillments?|need(?:s)?\s+to\s+(?:be\s+)?process(?:ed)?|still\s+need\s+to\s+process(?:ed)?|not\s+(?:yet\s+)?processed)\b/i.test(
         text
       )
     ) {
@@ -449,6 +544,100 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
         'Compare best-selling products this month.',
         'Compare top 3 products by revenue this month.',
         'Which products sold the most units this month?',
+      ],
+    });
+  }
+
+  private buildDeliveryAmbiguityClarification(): ClarificationAction {
+    return ClarificationActionSchema.parse({
+      intent: 'clarification_required',
+      status: 'clarification_required',
+      code: 'ambiguous_order_investigation',
+      question:
+        'Do you want to see all unfulfilled orders, or specifically orders awaiting shipment/dispatch?',
+      missing_fields: ['order_filter'],
+      possible_interpretations: [
+        {
+          intent: 'investigate_orders',
+          label: 'Unfulfilled Orders',
+          description: 'Show orders placed in the period that are still unfulfilled.',
+          example_prompt: 'Show unfulfilled orders this month.',
+        },
+        {
+          intent: 'investigate_orders',
+          label: 'Orders Awaiting Shipment',
+          description: 'Show orders packed or ready and waiting for shipment/dispatch.',
+          example_prompt: 'Show orders awaiting shipment this month.',
+        },
+      ],
+      suggested_prompts: [
+        'Show unfulfilled orders this month.',
+        'Show orders awaiting shipment this month.',
+      ],
+    });
+  }
+
+  private buildPendingPaymentsClarification(): ClarificationAction {
+    return ClarificationActionSchema.parse({
+      intent: 'clarification_required',
+      status: 'clarification_required',
+      code: 'ambiguous_intent',
+      question:
+        'Pending payment authorization states are not filtered separately. Would you like to inspect orders with failed or retried payment attempts, or view a payment outcomes summary?',
+      missing_fields: ['payment_scope'],
+      possible_interpretations: [
+        {
+          intent: 'investigate_payments',
+          label: 'Failed or Retried Payment Attempts',
+          description: 'List orders with failed, retried, or unresolved failed payment attempts.',
+          example_prompt: 'Show orders with failed or retried payments this month.',
+        },
+        {
+          intent: 'investigate_payments',
+          label: 'Payment Outcomes Summary',
+          description: 'Summarize paid, recovered, and unresolved failed payment counts.',
+          example_prompt: 'Summarize payment outcomes this month.',
+        },
+      ],
+      suggested_prompts: [
+        'Show orders with failed or retried payments this month.',
+        'Summarize payment outcomes this month.',
+      ],
+    });
+  }
+
+  private buildAttentionOrdersClarification(): ClarificationAction {
+    return ClarificationActionSchema.parse({
+      intent: 'clarification_required',
+      status: 'clarification_required',
+      code: 'ambiguous_order_investigation',
+      question:
+        'Which orders needing attention would you like to review: unfulfilled orders, orders awaiting shipment, or orders with failed payments?',
+      missing_fields: ['attention_scope'],
+      possible_interpretations: [
+        {
+          intent: 'investigate_orders',
+          label: 'Unfulfilled Orders',
+          description: 'Orders that still need fulfillment.',
+          example_prompt: 'Show unfulfilled orders this month.',
+        },
+        {
+          intent: 'investigate_orders',
+          label: 'Awaiting Shipment',
+          description: 'Orders ready and waiting to be dispatched.',
+          example_prompt: 'Show orders awaiting shipment this month.',
+        },
+        {
+          intent: 'investigate_payments',
+          label: 'Failed or Retried Payments',
+          description: 'Orders with failed or unresolved payment attempts.',
+          example_prompt: 'Show orders with failed or retried payments this month.',
+        },
+      ],
+      suggested_prompts: [
+        'Show unfulfilled orders this month.',
+        'Show orders awaiting shipment this month.',
+        'Show orders with failed or retried payments this month.',
       ],
     });
   }
@@ -559,7 +748,7 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
 
   private unsupportedError(): UnsupportedIntentError {
     return new UnsupportedIntentError(
-      'Unsupported request. Supported: Product Intelligence (ranking or comparing products), Payment Investigation (order payments, failed attempts, retries, and payment summaries), and Order Intelligence (order lookups, unfulfilled/awaiting-shipment/canceled/multi-shipment filters, and order activity summaries).',
+      "I can't help with that request yet. Try asking about products, orders, payments, or fulfillment.",
       {
         supported_examples: [
           'Compare the three best-selling products this month by revenue, units sold and price',
@@ -621,11 +810,17 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
   }
 
   private extractRanking(text: string): { sortBy: ProductSortBy; sortDirection: SortDirection } {
-    const isAscending = /\b(lowest|least|fewest|worst|bottom|cheapest|smallest)\b/i.test(text);
+    const isAscending =
+      /\b(lowest|least|fewest|worst|bottom|cheapest|smallest|underperforming|slow[- ]?moving|not\s+selling|aren't\s+selling|are\s+not\s+selling|slowest[- ]?selling)\b/i.test(
+        text
+      );
     const sortDirection: SortDirection = isAscending ? 'asc' : 'desc';
 
     const mentionsRevenue = /\b(revenue|sales)\b/i.test(text);
-    const mentionsUnits = /\b(units(?:\s+sold)?|quantity|quantities)\b/i.test(text);
+    const mentionsUnits =
+      /\b(units(?:\s+sold)?|quantity|quantities|not\s+selling|aren't\s+selling|are\s+not\s+selling|slow[- ]?moving)\b/i.test(
+        text
+      );
     const mentionsPrice = /\b(price|priced|cheapest|priciest|most\s+expensive)\b/i.test(text);
 
     // Weighted performance when multiple ranking metrics are requested together (e.g. "by revenue, units sold and price")
@@ -667,5 +862,180 @@ export class DeterministicIntentInterpreter implements IntentInterpreter {
     }
 
     return 'month_to_date';
+  }
+
+  private isActionCompatibleWithTrack(
+    action: IntentAction,
+    track: ExplicitInvestigationTrack
+  ): boolean {
+    switch (track) {
+      case 'products':
+        return action.intent === 'compare_top_products';
+      case 'orders':
+        return action.intent === 'investigate_orders';
+      case 'payments':
+        return action.intent === 'investigate_payments';
+      case 'fulfillment':
+        return (
+          action.intent === 'execute_workflow' ||
+          (action.intent === 'investigate_orders' &&
+            (action.mode === 'order_lookup' ||
+              (action.mode === 'filter_orders' &&
+                (action.filter === 'unfulfilled' ||
+                  action.filter === 'awaiting_shipment' ||
+                  action.filter === 'multi_shipment'))))
+        );
+    }
+  }
+
+  private tryInterpretTrackScopedPrompt(
+    normalized: string,
+    track: ExplicitInvestigationTrack
+  ): IntentAction | null {
+    const timePreset = this.extractTimePreset(normalized);
+
+    switch (track) {
+      case 'products': {
+        if (PRODUCT_CRITERION_PATTERN.test(normalized)) {
+          const { sortBy, sortDirection } = this.extractRanking(normalized);
+          const limit = this.extractLimit(normalized);
+          const parsed = CompareTopProductsActionSchema.safeParse({
+            intent: 'compare_top_products',
+            limit,
+            timePreset,
+            metrics: ['revenue', 'units_sold', 'price'],
+            sortBy,
+            sortDirection,
+          });
+          return parsed.success ? parsed.data : null;
+        }
+        if (/\b(summary|summarize|overview|report|status)\b/i.test(normalized)) {
+          return this.buildProductComparisonClarification();
+        }
+        return null;
+      }
+
+      case 'orders': {
+        if (ORDER_ID_IN_PROMPT_PATTERN.test(normalized)) {
+          return this.interpretOrderInvestigation(normalized);
+        }
+        if (this.extractOrderFilter(normalized)) {
+          return this.interpretOrderInvestigation(normalized);
+        }
+        if (/\b(summary|summarize|overview|report|activity|status)\b/i.test(normalized)) {
+          return InvestigateOrdersActionSchema.parse({
+            intent: 'investigate_orders',
+            mode: 'order_summary',
+            timePreset,
+          });
+        }
+        return null;
+      }
+
+      case 'payments': {
+        if (ORDER_ID_IN_PROMPT_PATTERN.test(normalized)) {
+          return this.interpretPaymentInvestigation(normalized);
+        }
+        if (/\b(failed|failures?|declined|rejected|bounced|retried|retries|errors?|unresolved|recovered)\b/i.test(normalized)) {
+          return InvestigatePaymentsActionSchema.parse({
+            intent: 'investigate_payments',
+            mode: 'failed_or_retried_orders',
+            timePreset,
+            limit: 20,
+            includeVoidedCanceled: true,
+          });
+        }
+        if (/\b(summary|summarize|overview|report|outcomes?|status)\b/i.test(normalized)) {
+          return InvestigatePaymentsActionSchema.parse({
+            intent: 'investigate_payments',
+            mode: 'summary',
+            timePreset,
+          });
+        }
+        return null;
+      }
+
+      case 'fulfillment': {
+        if (/\b(plan|prioritize|priority)\b/i.test(normalized)) {
+          return this.interpretWorkflow(normalized);
+        }
+        if (this.extractOrderFilter(normalized)) {
+          return this.interpretOrderInvestigation(normalized);
+        }
+        if (/\b(summary|summarize|overview|report|status|pending|ready|queue|backlog)\b/i.test(normalized)) {
+          return InvestigateOrdersActionSchema.parse({
+            intent: 'investigate_orders',
+            mode: 'filter_orders',
+            filter: 'awaiting_shipment',
+            timePreset,
+            limit: 20,
+          });
+        }
+        return null;
+      }
+    }
+  }
+
+  private buildTrackConflictClarification(
+    activeTrack: ExplicitInvestigationTrack,
+    detectedAction: IntentAction,
+    originalPrompt: string
+  ): ClarificationAction {
+    const trackLabels: Record<ExplicitInvestigationTrack, { label: string; intent: string; example: string }> = {
+      products: {
+        label: 'Products',
+        intent: 'compare_top_products',
+        example: 'Compare top 3 products this month by revenue and units sold.',
+      },
+      orders: {
+        label: 'Orders',
+        intent: 'investigate_orders',
+        example: "Summarize this month's order activity.",
+      },
+      payments: {
+        label: 'Payments',
+        intent: 'investigate_payments',
+        example: 'Show failed or retried payments this month.',
+      },
+      fulfillment: {
+        label: 'Fulfillment',
+        intent: 'investigate_orders',
+        example: 'Show orders awaiting shipment this month.',
+      },
+    };
+
+    const detectedLabel =
+      detectedAction.intent === 'compare_top_products'
+        ? 'Products'
+        : detectedAction.intent === 'investigate_payments'
+          ? 'Payments'
+          : detectedAction.intent === 'execute_workflow'
+            ? 'Fulfillment'
+            : 'Orders';
+
+    const trackMeta = trackLabels[activeTrack];
+
+    return ClarificationActionSchema.parse({
+      intent: 'clarification_required',
+      status: 'clarification_required',
+      code: 'ambiguous_intent',
+      question: `Your query appears to be about ${detectedLabel}, while the active investigation track is ${trackMeta.label}. Switch to Auto (or ${detectedLabel}) to run this query, or ask a ${trackMeta.label.toLowerCase()} question.`,
+      missing_fields: ['investigation_track'],
+      possible_interpretations: [
+        {
+          intent: detectedAction.intent,
+          label: `Switch to ${detectedLabel}`,
+          description: `Switch to the ${detectedLabel} track and run this request.`,
+          example_prompt: originalPrompt,
+        },
+        {
+          intent: trackMeta.intent,
+          label: `Stay in ${trackMeta.label} Track`,
+          description: `Continue investigating ${trackMeta.label.toLowerCase()} within the selected track.`,
+          example_prompt: trackMeta.example,
+        },
+      ],
+      suggested_prompts: [trackMeta.example],
+    });
   }
 }

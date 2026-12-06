@@ -11,6 +11,21 @@ export const ContextIntentNameSchema = z.enum([
   'clarification_required',
 ]);
 
+export const ExplicitInvestigationTrackSchema = z.enum([
+  'products',
+  'orders',
+  'payments',
+  'fulfillment',
+]);
+
+export const InvestigationTrackSchema = z.enum([
+  'auto',
+  'products',
+  'orders',
+  'payments',
+  'fulfillment',
+]);
+
 export const ContextActiveSubjectSchema = z.enum([
   'compare_top_products',
   'investigate_orders',
@@ -124,6 +139,7 @@ export const ConversationContextSchema = z.object({
   version: z.number().int().min(1),
   turnCount: z.number().int().min(0),
   activeSubject: ContextActiveSubjectSchema.nullable(),
+  activeTrack: ExplicitInvestigationTrackSchema.nullable().optional(),
   turns: z.array(ConversationTurnSchema),
   pendingClarification: PendingClarificationSchema.nullable(),
 });

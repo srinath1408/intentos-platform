@@ -1,6 +1,25 @@
+import path from 'node:path'
 import { spreeDashboardPlugin } from '@spree/dashboard/vite'
 import react from '@vitejs/plugin-react'
-import { defineConfig, loadEnv } from 'vite'
+import { defineConfig, loadEnv, type PluginOption } from 'vite'
+
+function intentOsAuthShellOverridePlugin(): PluginOption {
+  const targetPath = path.resolve(__dirname, 'src/components/intent-os/intentos-auth-shell.tsx')
+  return {
+    name: 'intentos-auth-shell-override',
+    enforce: 'pre',
+    resolveId(source, importer) {
+      if (
+        importer &&
+        importer.replace(/\\/g, '/').includes('@spree/dashboard/src/') &&
+        source.endsWith('components/spree/auth-shell')
+      ) {
+        return targetPath
+      }
+      return null
+    },
+  }
+}
 
 export default defineConfig(({ mode }) => {
   // loadEnv, not process.env: Vite doesn't load .env files before evaluating
@@ -20,7 +39,7 @@ export default defineConfig(({ mode }) => {
     // src/main.tsx imports to activate them, and composes the shell's and
     // every plugin's file routes into src/routeTree.gen.ts on each dev
     // start/build — commit that file; its diff shows what an upgrade added.
-    plugins: [spreeDashboardPlugin(), react()],
+    plugins: [intentOsAuthShellOverridePlugin(), spreeDashboardPlugin(), react()],
     // Proxy /api to the Rails server so the SPA is same-origin with the API
     // in dev — keeps the refresh-token cookie working under SameSite=Lax
     // without HTTPS. /rails covers Active Storage's presigned URLs. Proxy

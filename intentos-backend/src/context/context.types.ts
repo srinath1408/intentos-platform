@@ -10,6 +10,10 @@ export type ContextIntentName =
   | 'action_execution'
   | 'clarification_required';
 
+export type ExplicitInvestigationTrack = 'products' | 'orders' | 'payments' | 'fulfillment';
+
+export type InvestigationTrack = 'auto' | ExplicitInvestigationTrack;
+
 export type ContextActiveSubject = Exclude<ContextIntentName, 'clarification_required'>;
 
 export interface ContextOrderRef {
@@ -115,6 +119,7 @@ export interface ConversationContext {
   version: number;
   turnCount: number;
   activeSubject: ContextActiveSubject | null;
+  activeTrack?: ExplicitInvestigationTrack | null;
   turns: ConversationTurn[];
   pendingClarification: PendingClarification | null;
 }
@@ -133,6 +138,7 @@ export interface AppendTurnInput {
   resultOrdering: string[];
   coverage?: Omit<ContextCoverageMetadata, 'refsTruncated'> & { refsTruncated?: boolean };
   activeSubject?: ContextActiveSubject | null;
+  activeTrack?: ExplicitInvestigationTrack | null;
   pendingClarification?: Omit<PendingClarification, 'originatingTurnId' | 'createdAt'> | null;
 }
 
@@ -165,6 +171,7 @@ export interface ConversationSummary {
   context_id: string;
   title: string;
   active_subject: ContextActiveSubject | null;
+  active_track?: ExplicitInvestigationTrack | null;
   turn_count: number;
   created_at: string;
   last_accessed_at: string;

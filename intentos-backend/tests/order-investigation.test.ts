@@ -180,9 +180,8 @@ describe('Phase 5B Order Intelligence', () => {
         interpreter.interpret('Show me orders');
       } catch (err) {
         expect(err).toBeInstanceOf(UnsupportedIntentError);
-        expect((err as Error).message).toContain('Product Intelligence');
-        expect((err as Error).message).toContain('Payment Investigation');
-        expect((err as Error).message).toContain('Order Intelligence');
+        expect((err as Error).message).toContain("I can't help with that request yet.");
+        expect((err as Error).message).toContain('products, orders, payments, or fulfillment');
       }
     });
   });

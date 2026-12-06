@@ -175,7 +175,7 @@ function AttemptRow({ attempt }: { attempt: SanitizedPaymentAttempt }) {
           </div>
         ) : (
           <span className="text-muted-foreground">
-            {attempt.diagnostics.note ?? 'No gateway diagnostic codes were recorded by Spree.'}
+            {attempt.diagnostics.note ?? 'No gateway diagnostic codes were recorded.'}
           </span>
         )}
       </div>
@@ -193,18 +193,18 @@ function OrderInvestigationRow({
   onToggle?: () => void
 }) {
   return (
-    <div className="rounded-lg border">
-      <div className="flex flex-wrap items-center justify-between gap-3 p-4">
+    <div className="bg-card">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
         <div className="flex flex-col gap-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-mono text-sm font-semibold">{order.order_number}</span>
             <Badge variant={getOutcomeBadgeVariant(order.outcome)}>
               {formatOutcomeLabel(order.outcome)}
             </Badge>
-            <Badge variant="outline">order: {order.order_status}</Badge>
-            {order.payment_status ? (
-              <Badge variant="outline">payment: {order.payment_status}</Badge>
-            ) : null}
+            <span className="text-xs text-muted-foreground">
+              Order: {order.order_status}
+              {order.payment_status ? ` · Payment: ${order.payment_status}` : ''}
+            </span>
           </div>
           <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
             <span>{order.attempts_count} attempt(s)</span>
@@ -217,7 +217,7 @@ function OrderInvestigationRow({
         </div>
 
         <div className="flex items-center gap-4">
-          <div className="text-right">
+          <div className="text-right tabular-nums">
             <div className="text-sm font-semibold">{formatMoney(order.total, order.currency)}</div>
             <div className="text-xs text-muted-foreground">
               Paid: {formatMoney(order.payment_total, order.currency)}
@@ -246,7 +246,7 @@ function OrderInvestigationRow({
       </div>
 
       {isExpanded ? (
-        <div className="border-t bg-muted/30 p-4">
+        <div className="border-t bg-muted/25 px-4 py-3">
           <div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
             Chronological Payment Attempts
           </div>
@@ -285,7 +285,7 @@ export function PaymentInvestigationResults({
   )
 
   return (
-    <>
+    <div className="space-y-4">
       {data.coverage.truncated ? (
         <Alert>
           <AlertTriangleIcon className="h-4 w-4" />
@@ -307,139 +307,124 @@ export function PaymentInvestigationResults({
         </Alert>
       ) : null}
 
-      <Card>
-        <CardHeader>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <CardTitle>{formatModeLabel(data.mode)}</CardTitle>
-              <CardDescription>
-                {data.period
-                  ? `Period: ${data.period.start} to ${data.period.end} (${data.period.timezone})`
-                  : 'Single-order payment attempt investigation'}
-              </CardDescription>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {data.period ? <Badge variant="secondary">{data.period.preset}</Badge> : null}
-              <Badge variant="outline">{data.currency}</Badge>
-              <Badge variant="outline">{data.coverage.orders_scanned} scanned</Badge>
-            </div>
+      <div className="flex flex-wrap items-baseline justify-between gap-2 border-b pb-3">
+        <div>
+          <h3 className="text-base font-semibold tracking-tight">{formatModeLabel(data.mode)}</h3>
+          <p className="text-xs text-muted-foreground">
+            {data.period ? `${data.period.preset} · ` : ''}
+            {data.coverage.orders_scanned} scanned · {data.currency}
+          </p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 divide-x divide-y rounded-lg border bg-muted/20 sm:grid-cols-3 lg:grid-cols-6 lg:divide-y-0">
+        <div className="px-3.5 py-2.5">
+          <div className="text-xs text-muted-foreground">Orders Evaluated</div>
+          <div className="text-lg font-semibold tabular-nums">{data.summary.orders_evaluated}</div>
+        </div>
+        <div className="px-3.5 py-2.5">
+          <div className="text-xs text-muted-foreground">Unique Affected</div>
+          <div className="text-lg font-semibold tabular-nums">{data.summary.unique_affected_orders}</div>
+        </div>
+        <div className="px-3.5 py-2.5">
+          <div className="text-xs text-muted-foreground">Recovered Payments</div>
+          <div className="text-lg font-semibold tabular-nums">{data.summary.recovered_orders_count}</div>
+        </div>
+        <div className="px-3.5 py-2.5">
+          <div className="text-xs text-muted-foreground">Unresolved Failed</div>
+          <div className="text-lg font-semibold tabular-nums">{data.summary.unresolved_failed_orders_count}</div>
+        </div>
+        <div className="px-3.5 py-2.5">
+          <div className="text-xs text-muted-foreground">Canceled / Voided</div>
+          <div className="text-lg font-semibold tabular-nums">{data.summary.canceled_voided_orders_count}</div>
+        </div>
+        <div className="px-3.5 py-2.5">
+          <div className="text-xs text-muted-foreground">Payment Attempts</div>
+          <div className="text-lg font-semibold tabular-nums">{data.summary.total_payment_attempts}</div>
+          <div className="text-[11px] text-muted-foreground">
+            {data.summary.completed_attempts_count} ok · {data.summary.failed_attempts_count} failed ·{' '}
+            {data.summary.voided_attempts_count} void
           </div>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-6">
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
-            <div className="rounded-lg border p-3">
-              <div className="text-xs text-muted-foreground">Orders Evaluated</div>
-              <div className="text-xl font-semibold">{data.summary.orders_evaluated}</div>
+        </div>
+      </div>
+
+      {data.mode === 'summary' ? (
+        <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
+          Summary mode aggregates payment outcomes across {data.summary.orders_evaluated} evaluated order(s). Ask for &quot;orders with failed or retried payments&quot; or an order number (e.g. R1072) to inspect individual payment attempts.
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-sm font-medium">
+              Investigated Orders ({filteredOrders.length})
             </div>
-            <div className="rounded-lg border p-3">
-              <div className="text-xs text-muted-foreground">Unique Affected</div>
-              <div className="text-xl font-semibold">{data.summary.unique_affected_orders}</div>
-            </div>
-            <div className="rounded-lg border p-3">
-              <div className="text-xs text-muted-foreground">Recovered Payments</div>
-              <div className="text-xl font-semibold">{data.summary.recovered_orders_count}</div>
-            </div>
-            <div className="rounded-lg border p-3">
-              <div className="text-xs text-muted-foreground">Unresolved Failed</div>
-              <div className="text-xl font-semibold">{data.summary.unresolved_failed_orders_count}</div>
-            </div>
-            <div className="rounded-lg border p-3">
-              <div className="text-xs text-muted-foreground">Canceled / Voided</div>
-              <div className="text-xl font-semibold">{data.summary.canceled_voided_orders_count}</div>
-            </div>
-            <div className="rounded-lg border p-3">
-              <div className="text-xs text-muted-foreground">Payment Attempts</div>
-              <div className="text-xl font-semibold">{data.summary.total_payment_attempts}</div>
-              <div className="text-xs text-muted-foreground">
-                {data.summary.completed_attempts_count} ok · {data.summary.failed_attempts_count} failed ·{' '}
-                {data.summary.voided_attempts_count} void
+            {data.orders.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    ['all', 'All'],
+                    ['recovered', 'Recovered'],
+                    ['unresolved_failed', 'Unresolved Failed'],
+                    ['canceled_voided', 'Canceled / Voided'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <Button
+                    key={key}
+                    type="button"
+                    size="sm"
+                    variant={outcomeFilter === key ? 'default' : 'outline'}
+                    onClick={() => onOutcomeFilterChange?.(key)}
+                  >
+                    {label}
+                  </Button>
+                ))}
               </div>
-            </div>
+            ) : null}
           </div>
 
-          {data.mode === 'summary' ? (
-            <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
-              Summary mode aggregates payment outcomes across {data.summary.orders_evaluated} evaluated order(s). Ask for &quot;orders with failed or retried payments&quot; or an order number (e.g. R1072) to inspect individual payment attempts.
+          {filteredOrders.length === 0 ? (
+            <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+              No matching orders with failed, retried, or voided payments were found for this filter and period.
             </div>
           ) : (
-            <div className="flex flex-col gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-sm font-medium">
-                  Investigated Orders ({filteredOrders.length})
-                </div>
-                {data.orders.length > 0 ? (
-                  <div className="flex flex-wrap gap-2">
-                    {(
-                      [
-                        ['all', 'All'],
-                        ['recovered', 'Recovered'],
-                        ['unresolved_failed', 'Unresolved Failed'],
-                        ['canceled_voided', 'Canceled / Voided'],
-                      ] as const
-                    ).map(([key, label]) => (
-                      <Button
-                        key={key}
-                        type="button"
-                        size="sm"
-                        variant={outcomeFilter === key ? 'default' : 'outline'}
-                        onClick={() => onOutcomeFilterChange?.(key)}
-                      >
-                        {label}
-                      </Button>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-
-              {filteredOrders.length === 0 ? (
-                <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
-                  No matching orders with failed, retried, or voided payments were found for this filter and period.
-                </div>
-              ) : (
-                <div className="flex flex-col gap-3">
-                  {filteredOrders.map((order) => (
-                    <OrderInvestigationRow
-                      key={order.order_number}
-                      order={order}
-                      isExpanded={expandedOrders.includes(order.order_number)}
-                      onToggle={() => onToggleOrder?.(order.order_number)}
-                    />
-                  ))}
-                </div>
-              )}
+            <div className="divide-y overflow-hidden rounded-lg border bg-card">
+              {filteredOrders.map((order) => (
+                <OrderInvestigationRow
+                  key={order.order_number}
+                  order={order}
+                  isExpanded={expandedOrders.includes(order.order_number)}
+                  onToggle={() => onToggleOrder?.(order.order_number)}
+                />
+              ))}
             </div>
           )}
-        </CardContent>
-      </Card>
+        </div>
+      )}
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Investigation Notes &amp; Limitations</CardTitle>
-          <CardDescription>
-            Auth mode: {data.authorization_context.spree_auth_mode} · Per-user RBAC:{' '}
-            {data.authorization_context.per_user_rbac_propagated ? 'propagated' : 'not propagated'}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+      <details className="rounded-lg border bg-muted/15 px-4 py-2.5 text-sm">
+        <summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">
+          Investigation notes &amp; scope
+        </summary>
+        <div className="mt-3 grid grid-cols-1 gap-4 border-t pt-3 sm:grid-cols-2">
           <div>
-            <div className="mb-2 text-sm font-medium">Findings</div>
-            <ul className="list-disc space-y-1 pl-4 text-sm text-muted-foreground">
+            <div className="mb-1.5 text-xs font-medium">Findings</div>
+            <ul className="list-disc space-y-1 pl-4 text-xs text-muted-foreground">
               {data.explanation.map((item) => (
                 <li key={item}>{item}</li>
               ))}
             </ul>
           </div>
           <div>
-            <div className="mb-2 text-sm font-medium">Scope &amp; Limitations</div>
-            <ul className="list-disc space-y-1 pl-4 text-sm text-muted-foreground">
+            <div className="mb-1.5 text-xs font-medium">Scope &amp; Limitations</div>
+            <ul className="list-disc space-y-1 pl-4 text-xs text-muted-foreground">
               {data.limitations.map((item) => (
                 <li key={item}>{item}</li>
               ))}
             </ul>
           </div>
-        </CardContent>
-      </Card>
-    </>
+        </div>
+      </details>
+    </div>
   )
 }
 
@@ -471,7 +456,7 @@ export function IntentOsPaymentsView({
             <CardHeader>
               <CardTitle>Investigate Payments</CardTitle>
               <CardDescription>
-                Ask about a specific order, failed or retried payments, or payment outcome summaries. Read-only via Spree Admin API v3.
+                Ask about a specific order, failed or retried payments, or payment outcome summaries.
               </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-3">
@@ -524,7 +509,7 @@ export function IntentOsPaymentsView({
             <Card>
               <CardHeader>
                 <CardTitle>Investigating payment history...</CardTitle>
-                <CardDescription>Querying order and payment attempt records from Spree Admin API.</CardDescription>
+                <CardDescription>Querying order and payment attempt records.</CardDescription>
               </CardHeader>
               <CardContent className="flex flex-col gap-3">
                 <Skeleton className="h-16 w-full" />

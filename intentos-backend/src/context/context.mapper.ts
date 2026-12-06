@@ -4,6 +4,7 @@ import {
   AppendTurnInput,
   ContextActiveSubject,
   ConversationContext,
+  ExplicitInvestigationTrack,
   NewContextEntityRef,
 } from './context.types.js';
 
@@ -24,10 +25,20 @@ export function toResponseContextMetadata(context: ConversationContext): Respons
     expires_at: new Date(context.expiresAt).toISOString(),
     turn_count: context.turnCount,
     active_subject: context.activeSubject,
+    active_track: context.activeTrack ?? null,
   };
 }
 
 export function toAppendTurnInput(
+  action: IntentAction,
+  response: IntentOSResponse,
+  activeTrack?: ExplicitInvestigationTrack | null
+): AppendTurnInput {
+  const baseInput = buildAppendTurnInput(action, response);
+  return activeTrack !== undefined ? { ...baseInput, activeTrack } : baseInput;
+}
+
+function buildAppendTurnInput(
   action: IntentAction,
   response: IntentOSResponse
 ): AppendTurnInput {

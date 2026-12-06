@@ -70,6 +70,7 @@ export class InMemoryConversationContextStore implements ConversationContextStor
         version: 1,
         turnCount: 0,
         activeSubject: null,
+        activeTrack: null,
         turns: [],
         pendingClarification: null,
       };
@@ -261,6 +262,9 @@ export class InMemoryConversationContextStore implements ConversationContextStor
               originatingTurnId: turnId,
             };
 
+    const nextActiveTrack =
+      turnInput.activeTrack !== undefined ? turnInput.activeTrack : (context.activeTrack ?? null);
+
     return this.enforceLimits({
       ...context,
       lastAccessedAt: now,
@@ -268,6 +272,7 @@ export class InMemoryConversationContextStore implements ConversationContextStor
       version: bumpVersion ? context.version + 1 : context.version,
       turnCount: nextSequence,
       activeSubject: nextActiveSubject,
+      activeTrack: nextActiveTrack,
       turns: [...context.turns, newTurn],
       pendingClarification: nextPendingClarification,
     });

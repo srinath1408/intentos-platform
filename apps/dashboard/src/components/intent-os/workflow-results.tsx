@@ -15,6 +15,7 @@ import {
   type WorkflowExecutionResponse,
   type WorkflowStepResult,
 } from '../../hooks/use-intent-os-query'
+import { formatDateTimeInStoreTimezone, formatReportingPreset } from './product-methodology'
 
 function formatMoney(amount: number, currency: string): string {
   try {
@@ -197,7 +198,7 @@ export function WorkflowResults({ data }: { data: WorkflowExecutionResponse }) {
             Workflow: Prioritized Fulfillment Plan
           </h3>
           <p className="text-xs text-muted-foreground">
-            {data.period.preset} · {data.currency}
+            {formatReportingPreset(data.period.preset)} · {data.currency}
             {plan ? ` · ${plan.coverage.orders_scanned} orders scanned` : ''}
           </p>
         </div>
@@ -248,7 +249,9 @@ export function WorkflowResults({ data }: { data: WorkflowExecutionResponse }) {
                           <Badge variant={stockBadge.variant}>{stockBadge.label}</Badge>
                         </div>
                         <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
-                          <span>Created: {item.created_at}</span>
+                          <span>
+                            Created: {formatDateTimeInStoreTimezone(item.created_at, data.period.timezone)}
+                          </span>
                           <span>Fulfillment: {item.fulfillment_status ?? 'unknown'}</span>
                         </div>
                       </div>

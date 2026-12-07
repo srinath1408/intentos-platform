@@ -58,6 +58,14 @@ export class WorkflowExecutor {
 
     const warnings = planResult?.warnings ?? [];
     const orderCount = planResult?.total_orders_in_plan ?? 0;
+    const statusLabel =
+      run.status === 'completed'
+        ? 'completed'
+        : run.status === 'partial'
+          ? 'partial results'
+          : run.status;
+    const thresholdNote =
+      action.minOrderTotal > 0 ? ` with order total at least ${currency} ${action.minOrderTotal}` : '';
 
     return {
       intent: 'execute_workflow',
@@ -72,10 +80,10 @@ export class WorkflowExecutor {
       steps: run.steps,
       result: planResult,
       explanation: [
-        `Executed workflow "${action.workflowType}" (${run.status}) across ${run.steps.length} step(s), producing ${orderCount} prioritized order(s) with total >= ${currency} ${action.minOrderTotal}.`,
+        `Generated the Prioritized Fulfilment Plan (${statusLabel}) across ${run.steps.length} step(s), covering ${orderCount} unfulfilled order(s)${thresholdNote}.`,
       ],
       limitations: [
-        'All workflow steps in Phase 6B are read-only; no Spree orders, payments, or fulfillments were mutated.',
+        'All workflow steps are read-only; no orders, payments, or fulfilments were modified.',
         ...warnings,
       ],
       authorization_context: {

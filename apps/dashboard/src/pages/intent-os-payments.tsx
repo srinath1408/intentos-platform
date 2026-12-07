@@ -23,6 +23,10 @@ import {
 } from '@spree/dashboard-ui/icons'
 import { Navigate } from '@tanstack/react-router'
 import {
+  formatDateTimeInStoreTimezone,
+  formatReportingPreset,
+} from '../components/intent-os/product-methodology'
+import {
   type InvestigatedOrderPayment,
   type OrderPaymentOutcome,
   type PaymentInvestigationResponse,
@@ -118,7 +122,13 @@ function formatModeLabel(mode: PaymentInvestigationResponse['mode']): string {
   }
 }
 
-function AttemptRow({ attempt }: { attempt: SanitizedPaymentAttempt }) {
+function AttemptRow({
+  attempt,
+  timeZone,
+}: {
+  attempt: SanitizedPaymentAttempt
+  timeZone: string
+}) {
   return (
     <div className="rounded-lg border bg-background p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -146,9 +156,11 @@ function AttemptRow({ attempt }: { attempt: SanitizedPaymentAttempt }) {
       <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1">
           <ClockIcon className="h-3.5 w-3.5" />
-          Created: {attempt.created_at}
+          Created: {formatDateTimeInStoreTimezone(attempt.created_at, timeZone)}
         </span>
-        {attempt.updated_at ? <span>Updated: {attempt.updated_at}</span> : null}
+        {attempt.updated_at ? (
+          <span>Updated: {formatDateTimeInStoreTimezone(attempt.updated_at, timeZone)}</span>
+        ) : null}
       </div>
 
       <div className="mt-2 rounded border border-dashed p-2 text-xs">
@@ -185,10 +197,12 @@ function AttemptRow({ attempt }: { attempt: SanitizedPaymentAttempt }) {
 
 function OrderInvestigationRow({
   order,
+  timeZone,
   isExpanded,
   onToggle,
 }: {
   order: InvestigatedOrderPayment
+  timeZone: string
   isExpanded: boolean
   onToggle?: () => void
 }) {
@@ -211,8 +225,10 @@ function OrderInvestigationRow({
             <span>Failed: {order.failed_attempts_count}</span>
             <span>Completed: {order.completed_attempts_count}</span>
             <span>Voided: {order.voided_attempts_count}</span>
-            <span>Created: {order.created_at}</span>
-            {order.canceled_at ? <span>Canceled: {order.canceled_at}</span> : null}
+            <span>Created: {formatDateTimeInStoreTimezone(order.created_at, timeZone)}</span>
+            {order.canceled_at ? (
+              <span>Canceled: {formatDateTimeInStoreTimezone(order.canceled_at, timeZone)}</span>
+            ) : null}
           </div>
         </div>
 
@@ -255,7 +271,7 @@ function OrderInvestigationRow({
           ) : (
             <div className="flex flex-col gap-2">
               {order.attempts.map((attempt) => (
-                <AttemptRow key={attempt.payment_number} attempt={attempt} />
+                <AttemptRow key={attempt.payment_number} attempt={attempt} timeZone={timeZone} />
               ))}
             </div>
           )}
@@ -311,7 +327,7 @@ export function PaymentInvestigationResults({
         <div>
           <h3 className="text-base font-semibold tracking-tight">{formatModeLabel(data.mode)}</h3>
           <p className="text-xs text-muted-foreground">
-            {data.period ? `${data.period.preset} · ` : ''}
+            {data.period ? `${formatReportingPreset(data.period.preset)} · ` : ''}
             {data.coverage.orders_scanned} scanned · {data.currency}
           </p>
         </div>
@@ -392,6 +408,7 @@ export function PaymentInvestigationResults({
                 <OrderInvestigationRow
                   key={order.order_number}
                   order={order}
+                  timeZone={data.period?.timezone ?? 'UTC'}
                   isExpanded={expandedOrders.includes(order.order_number)}
                   onToggle={() => onToggleOrder?.(order.order_number)}
                 />

@@ -14,6 +14,7 @@ import {
   type OrderIntelligenceResponse,
   type SanitizedOrderDetail,
 } from '../../hooks/use-intent-os-query'
+import { formatDateTimeInStoreTimezone, formatReportingPreset } from './product-methodology'
 
 function formatMoney(amount: number, currency: string): string {
   try {
@@ -54,7 +55,13 @@ function getFulfillmentVariant(
   return 'outline'
 }
 
-function OrderDetailRow({ order }: { order: SanitizedOrderDetail }) {
+function OrderDetailRow({
+  order,
+  timeZone,
+}: {
+  order: SanitizedOrderDetail
+  timeZone: string
+}) {
   return (
     <div className="px-4 py-3.5">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -72,10 +79,14 @@ function OrderDetailRow({ order }: { order: SanitizedOrderDetail }) {
           <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
             <span className="inline-flex items-center gap-1">
               <ClockIcon className="h-3.5 w-3.5" />
-              Created: {order.created_at}
+              Created: {formatDateTimeInStoreTimezone(order.created_at, timeZone)}
             </span>
-            {order.completed_at ? <span>Completed: {order.completed_at}</span> : null}
-            {order.canceled_at ? <span>Canceled: {order.canceled_at}</span> : null}
+            {order.completed_at ? (
+              <span>Completed: {formatDateTimeInStoreTimezone(order.completed_at, timeZone)}</span>
+            ) : null}
+            {order.canceled_at ? (
+              <span>Canceled: {formatDateTimeInStoreTimezone(order.canceled_at, timeZone)}</span>
+            ) : null}
             {order.cancel_reason_name ? <span>Reason: {order.cancel_reason_name}</span> : null}
           </div>
         </div>
@@ -193,7 +204,7 @@ export function OrderIntelligenceResults({ data }: { data: OrderIntelligenceResp
         <div>
           <h3 className="text-base font-semibold tracking-tight">{formatOrderModeTitle(data)}</h3>
           <p className="text-xs text-muted-foreground">
-            {data.period ? `${data.period.preset} · ` : ''}
+            {data.period ? `${formatReportingPreset(data.period.preset)} · ` : ''}
             {data.coverage.orders_scanned} scanned · {data.currency}
           </p>
         </div>
@@ -274,7 +285,11 @@ export function OrderIntelligenceResults({ data }: { data: OrderIntelligenceResp
       ) : (
         <div className="divide-y rounded-lg border bg-card">
           {data.orders.map((order) => (
-            <OrderDetailRow key={order.order_number} order={order} />
+            <OrderDetailRow
+              key={order.order_number}
+              order={order}
+              timeZone={data.period?.timezone ?? 'UTC'}
+            />
           ))}
         </div>
       )}

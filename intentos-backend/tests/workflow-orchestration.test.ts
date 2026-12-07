@@ -1074,5 +1074,10 @@ describe('Phase 6B Workflow Orchestration', () => {
     await expect(runWithResponses({ ordersStatus: 403 })).rejects.toMatchObject({
       statusCode: 403,
     });
+
+    // 6. Business-friendly explanation without "Phase 6B" or misleading "total >= INR 0"
+    expect(complete.explanation[0]).toContain('Prioritized Fulfilment Plan');
+    expect(complete.explanation[0]).not.toContain('total >= INR 0');
+    expect(complete.limitations[0]).not.toContain('Phase 6B');
   });
 });

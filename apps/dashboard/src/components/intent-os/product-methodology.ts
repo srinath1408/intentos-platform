@@ -4,12 +4,12 @@ const PRESET_LABELS: Record<string, string> = {
   today: 'Today',
   yesterday: 'Yesterday',
   last_7_days: 'Last 7 days',
-  week_to_date: 'Week to date',
-  month_to_date: 'Month to date',
+  week_to_date: 'This Week',
+  month_to_date: 'This Month',
   last_month: 'Last month',
   last_30_days: 'Last 30 days',
-  quarter_to_date: 'Quarter to date',
-  year_to_date: 'Year to date',
+  quarter_to_date: 'This Quarter',
+  year_to_date: 'This Year',
 }
 
 export function formatReportingPreset(preset: string): string {
@@ -97,6 +97,16 @@ export function formatReportCutoffTimestamp(endIso: string, timeZone: string): s
     timeZoneName: 'short',
   }).format(end)
   return `${datePart} at ${timePart}`
+}
+
+export function formatDateTimeInStoreTimezone(
+  iso: string | null | undefined,
+  timeZone: string | null | undefined
+): string {
+  if (!iso || typeof iso !== 'string') {
+    return 'Unavailable'
+  }
+  return formatReportCutoffTimestamp(iso, timeZone ?? 'UTC')
 }
 
 export function getProductRankingSummary(data: ProductIntelligenceResponse): string {

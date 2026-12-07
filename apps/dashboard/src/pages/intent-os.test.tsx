@@ -166,7 +166,7 @@ describe('IntentOS Dashboard Integration', () => {
 
     expect(html).toContain('Top Ranked Products')
     expect(html).not.toContain('Orders Evaluated')
-    expect(html).toContain('Month to date')
+    expect(html).toContain('This Month')
     expect(html).toContain('December 1–3, 2026')
     expect(html).toContain('INR')
     expect(html).toContain('Automatic Espresso Machine')
@@ -761,7 +761,7 @@ describe('IntentOS Dashboard Integration', () => {
   })
 
   it('formats reporting periods and cutoffs in the configured store timezone without exposing raw ISO timestamps', () => {
-    expect(formatReportingPreset('month_to_date')).toBe('Month to date')
+    expect(formatReportingPreset('month_to_date')).toBe('This Month')
     expect(
       formatReportingPeriodRange(
         '2026-12-01T00:00:00.000Z',

@@ -341,4 +341,23 @@ describe('WorkflowResults in IntentOsView', () => {
     expect(bothHtml).toContain('Stock: Unknown')
     expect(bothHtml).toContain('verify payment readiness and check inventory stock availability')
   })
+
+  it('formats period presets and timestamps in business-friendly language using the store timezone', () => {
+    const html = renderToStaticMarkup(
+      <IntentOsView
+        prompt="Build a prioritized fulfilment plan"
+        isPending={false}
+        errorMessage={null}
+        data={{
+          ...BASE_WORKFLOW_RESPONSE,
+          period: { preset: 'month_to_date', timezone: 'Asia/Kolkata' },
+        }}
+      />
+    )
+
+    expect(html).toContain('This Month')
+    expect(html).not.toContain('month_to_date')
+    expect(html).not.toContain('2026-12-01T19:17:40Z')
+    expect(html).toContain('December 2, 2026')
+  })
 })
